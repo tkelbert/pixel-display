@@ -357,7 +357,7 @@ function renderSubscriptions(usage) {
     $("subs-meta").textContent = "";
     return;
   }
-  const order = ["claude", "antigravity", "openai", "deepseek"];
+  const order = ["opencode", "claude", "antigravity", "openai", "deepseek"];
   const cards = order.map(id => {
     const p = (usage.providers || {})[id];
     if (!p) return "";
@@ -372,11 +372,12 @@ function renderSubscriptions(usage) {
     const bal = (p.balance && p.balance.total !== null && p.balance.total !== undefined)
       ? '<div class="small quiet">Balance $' + Number(p.balance.total).toFixed(2) + ' · ' + esc(p.balance.status || "") + '</div>' : "";
     let official = "";
-    if (p.official_5h_used_pct !== null && p.official_5h_used_pct !== undefined || p.official_7d_used_pct !== null && p.official_7d_used_pct !== undefined) {
+    if (p.official_5h_used_pct !== null && p.official_5h_used_pct !== undefined || p.official_7d_used_pct !== null && p.official_7d_used_pct !== undefined || p.official_30d_used_pct !== null && p.official_30d_used_pct !== undefined) {
       const bits = [];
       if (p.plan_type) bits.push(esc(p.plan_type) + " plan");
       if (p.official_5h_used_pct !== null && p.official_5h_used_pct !== undefined) bits.push("5h " + Math.round(p.official_5h_used_pct) + "%");
       if (p.official_7d_used_pct !== null && p.official_7d_used_pct !== undefined) bits.push("7d " + Math.round(p.official_7d_used_pct) + "%");
+      if (p.official_30d_used_pct !== null && p.official_30d_used_pct !== undefined) bits.push("30d " + Math.round(p.official_30d_used_pct) + "%");
       official = '<div class="small quiet">Official: ' + bits.join(" · ") + (p.official_fresh ? "" : " · last known") + '</div>';
     }
     const kindLabel = p.kind === "api" ? "API" : ("Subscription" + (p.plan_type ? " · " + esc(p.plan_type) : ""));

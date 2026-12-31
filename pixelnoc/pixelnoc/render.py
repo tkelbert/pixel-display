@@ -446,15 +446,61 @@ def _fmt_money_compact(value: Any) -> str:
 
 
 USAGE_COLORS: dict[str, tuple[int, int, int]] = {
+    "opencode": (236, 72, 153),
     "claude": (245, 158, 11),
     "antigravity": (56, 189, 248),
     "openai": (16, 163, 127),
     "deepseek": (129, 140, 248),
 }
 
+USAGE_ORDER = ("opencode", "claude", "antigravity", "openai", "deepseek")
+USAGE_CODES: dict[str, str] = {
+    "opencode": "OC",
+    "claude": "CL",
+    "antigravity": "GM",
+    "openai": "OA",
+    "deepseek": "DS",
+}
+
+
+def render_subs_overview(ai_usage: dict[str, Any]) -> Image.Image:
+    """All 5 subscriptions/plans on one 32x32 glanceable screen."""
+    im = canvas()
+    providers = ai_usage.get("providers") if isinstance(ai_usage.get("providers"), dict) else {}
+    y = 1
+    for pid in USAGE_ORDER:
+        p = providers.get(pid) if isinstance(providers.get(pid), dict) else {}
+        color = USAGE_COLORS.get(pid, CYAN)
+        code = str(p.get("code") or USAGE_CODES.get(pid, pid[:2].upper()))[:2]
+        draw_text(im, 1, y, code, color, F3)
+
+        bal = p.get("balance") if isinstance(p.get("balance"), dict) else None
+        if pid == "deepseek" and bal and bal.get("total") is not None:
+            bval = float(bal["total"])
+            frac = max(0.0, min(1.0, bval / 30.0))
+            bcol = GREEN if bval >= 5.0 else (YELLOW if bval >= 1.0 else RED)
+            draw_bar(im, 9, y + 1, 10, 3, frac, bcol)
+            vtxt = f"{int(round(bval))}"
+            draw_text(im, 31, y, vtxt, bcol, F3, "right")
+        else:
+            try:
+                ratio = float(p.get("used_ratio")) if p.get("used_ratio") is not None else 0.0
+            except (TypeError, ValueError):
+                ratio = 0.0
+            ratio = max(0.0, min(1.0, ratio))
+            limited = bool(p.get("limited"))
+            bcol = RED if (limited or ratio >= 0.9) else (YELLOW if ratio >= 0.75 else color)
+            draw_bar(im, 9, y + 1, 10, 3, ratio, bcol)
+            pct = int(round(ratio * 100))
+            vtxt = "LIM" if limited else ("99+" if pct >= 100 else f"{pct}%")
+            vcol = RED if (limited or pct >= 90) else WHITE
+            draw_text(im, 31, y, vtxt, vcol, F3, "right")
+        y += 6
+    return im
+
 
 def render_ai_usage(provider: dict[str, Any]) -> Image.Image:
-    """One AI plan page: name, 5h tokens + usage bar, 7d tokens, est. value or balance."""
+    """One AI plan page: live 5h/7d/30d quotas when available, else 5h/7d tokens + bar."""
     im = canvas()
     pid = str(provider.get("id") or "")
     color = USAGE_COLORS.get(pid, CYAN)
@@ -462,20 +508,44 @@ def render_ai_usage(provider: dict[str, Any]) -> Image.Image:
     draw_text(im, 16, 1, short, color, F3, "center")
     w5 = provider.get("window_5h") if isinstance(provider.get("window_5h"), dict) else {}
     wk = provider.get("window_7d") if isinstance(provider.get("window_7d"), dict) else {}
-    draw_text(im, 1, 8, "5H", DIM, F3)
-    draw_text(im, 31, 8, _fmt_tokens_compact(w5.get("tokens")), WHITE, F3, "right")
     try:
         ratio = float(provider.get("used_ratio"))
     except (TypeError, ValueError):
         ratio = 0.0
     ratio = max(0.0, min(1.0, ratio))
-    draw_bar(im, 1, 15, 30, 4, ratio, color)
+    limited = bool(provider.get("limited"))
+    bar_color = RED if (limited or ratio >= 0.9) else color
+
+    o5 = provider.get("official_5h_used_pct")
+    o7 = provider.get("official_7d_used_pct")
+    o30 = provider.get("official_30d_used_pct")
+    fresh = bool(provider.get("official_fresh"))
+
+    if fresh and isinstance(o5, (int, float)):
+        draw_text(im, 1, 8, "5H", DIM, F3)
+        draw_text(im, 31, 8, f"{int(round(o5))}%", RED if limited else WHITE, F3, "right")
+        draw_bar(im, 1, 15, 30, 4, ratio, bar_color)
+        draw_text(im, 1, 21, "7D", DIM, F3)
+        r7 = f"{int(round(o7))}%" if isinstance(o7, (int, float)) else _fmt_tokens_compact(wk.get("tokens"))
+        draw_text(im, 31, 21, r7, SOFT, F3, "right")
+        if isinstance(o30, (int, float)):
+            label = f"30D {int(round(o30))}%"
+        elif w5.get("tokens"):
+            label = "5H " + _fmt_tokens_compact(w5.get("tokens"))
+        else:
+            label = str(provider.get("plan_type") or "LIVE").upper()[:8]
+        draw_text(im, 16, 27, label[:10], SOFT, F3, "center")
+        return im
+
+    draw_text(im, 1, 8, "5H", DIM, F3)
+    draw_text(im, 31, 8, _fmt_tokens_compact(w5.get("tokens")), WHITE, F3, "right")
+    draw_bar(im, 1, 15, 30, 4, ratio, bar_color)
     draw_text(im, 1, 21, "7D", DIM, F3)
     draw_text(im, 31, 21, _fmt_tokens_compact(wk.get("tokens")), SOFT, F3, "right")
     bal = provider.get("balance") if isinstance(provider.get("balance"), dict) else None
     if bal and bal.get("total") is not None:
         label = "BAL " + _fmt_money_compact(bal.get("total"))
-        lcolor = SOFT
+        lcolor = GREEN if float(bal.get("total") or 0) >= 5 else YELLOW
     else:
         label = "VAL " + _fmt_money_compact(wk.get("cost_usd"))
         lcolor = SOFT
@@ -515,7 +585,8 @@ def build_dashboard_gif(now: dt.datetime, stats: dict[str, Any],
     frames.append((render_sensors(sensors), rest_ms))
     if isinstance(ai_usage, dict) and ai_usage.get("ok"):
         providers = ai_usage.get("providers") if isinstance(ai_usage.get("providers"), dict) else {}
-        for pid in ("claude", "antigravity", "openai", "deepseek"):
+        frames.append((render_subs_overview(ai_usage), rest_ms))
+        for pid in USAGE_ORDER:
             p = providers.get(pid)
             if isinstance(p, dict):
                 frames.append((render_ai_usage(p), rest_ms))
