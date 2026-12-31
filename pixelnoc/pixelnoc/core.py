@@ -10,6 +10,7 @@ import logging
 import os
 import time
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from . import render
@@ -25,6 +26,12 @@ REFRESH_SECONDS = float(os.environ.get("PIXELNOC_REFRESH_SECONDS", "50"))
 YIELD_SECONDS = float(os.environ.get("PIXELNOC_YIELD_SECONDS", "15"))
 WEATHER_TTL = float(os.environ.get("PIXELNOC_WEATHER_TTL", "900"))
 TICK_SECONDS = 1.0
+ALERT_MINUTES = float(os.environ.get("PIXELNOC_ALERT_MINUTES", "10"))
+ALERT_DISABLE = os.environ.get("PIXELNOC_ALERT_DISABLE", "").strip().lower() in ("1", "true", "yes", "on")
+ALERT_ICON = os.environ.get("PIXELNOC_ALERT_ICON", "bell")
+ALERT_PRIORITY = int(os.environ.get("PIXELNOC_ALERT_PRIORITY", "9"))
+ALERT_SECONDS = float(os.environ.get("PIXELNOC_ALERT_SECONDS", "12"))
+ALERT_STATE = Path(os.environ.get("PIXELNOC_ALERT_STATE", os.path.expanduser("~/pixelnoc/alerted.json")))
 
 
 class NocDaemon:
@@ -45,6 +52,10 @@ class NocDaemon:
         self.last_calendar: dict[str, Any] | None = None
         self.last_sensors: dict[str, Any] | None = None
         self.push_count = 0
+        self.alerted: dict[str, float] = {}
+        self.last_alert: dict[str, Any] | None = None
+        self._next_alert_check = 0.0
+        self._load_alerted()
 
     # -- pixelbridge http (blocking helpers) -----------------------------
     @staticmethod
@@ -90,11 +101,99 @@ class NocDaemon:
             self.last_error = f"dashboard push failed: {exc}"
             return False
 
+    # -- calendar alerts --------------------------------------------------
+    def _load_alerted(self) -> None:
+        try:
+            data = json.loads(ALERT_STATE.read_text())
+            if isinstance(data, dict):
+                self.alerted = {str(k): float(v) for k, v in data.items()}
+        except Exception:
+            self.alerted = {}
+
+    def _save_alerted(self) -> None:
+        try:
+            ALERT_STATE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = ALERT_STATE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.alerted))
+            os.replace(tmp, ALERT_STATE)
+        except Exception as exc:
+            log.warning("could not save alert state: %s", exc)
+
+    def _prune_alerted(self, now: float) -> None:
+        self.alerted = {k: v for k, v in self.alerted.items() if v > now - 86400.0}
+
+    def _post_notify(self, payload: dict[str, Any]) -> bool:
+        try:
+            req = urllib.request.Request(
+                BRIDGE_URL + "/notify", data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                return bool(json.loads(resp.read().decode()).get("ok"))
+        except Exception as exc:
+            log.warning("calendar alert push failed: %s", exc)
+            return False
+
+    async def _check_alerts(self, now: float) -> None:
+        if ALERT_DISABLE or ALERT_MINUTES <= 0:
+            return
+        try:
+            cal = await asyncio.to_thread(self.collector.calendar)
+        except Exception:
+            return
+        if not cal:
+            return
+        events = cal.get("events") or ([cal["event"]] if cal.get("event") else [])
+        if not events:
+            return
+        window = ALERT_MINUTES * 60.0
+        pending: list[tuple[dict[str, Any], float]] = []
+        for ev in events[:15]:
+            if ev.get("all_day") or ev.get("ongoing"):
+                continue
+            try:
+                start = float(ev.get("start_ts") or 0)
+            except (TypeError, ValueError):
+                continue
+            delta = start - now
+            if 0 < delta <= window:
+                key = f"{int(round(start))}:{ev.get('summary', '')}"
+                if key not in self.alerted:
+                    pending.append((ev, delta))
+        if not pending:
+            return
+        meta = await asyncio.to_thread(self._meta)
+        if meta is None or not meta.get("connected"):
+            return  # don't queue alerts that would fire stale once the display is back
+        changed = False
+        for ev, delta in pending:
+            start = float(ev.get("start_ts") or 0)
+            key = f"{int(round(start))}:{ev.get('summary', '')}"
+            mins = max(1, int(round(delta / 60.0)))
+            summary = str(ev.get("summary") or "Meeting").strip()
+            text = f"{summary} in {mins} min"
+            ok = await asyncio.to_thread(self._post_notify, {
+                "text": text[:120], "icon": ALERT_ICON, "priority": ALERT_PRIORITY,
+                "duration": ALERT_SECONDS, "color": "#ffd23f", "source": "notify",
+            })
+            if ok:
+                self.alerted[key] = start
+                self.last_alert = {"text": text, "key": key, "sent": now}
+                changed = True
+                log.info("calendar alert: %s in %d min", summary, mins)
+        if changed:
+            self._prune_alerted(now)
+            await asyncio.to_thread(self._save_alerted)
+
     # -- loop -------------------------------------------------------------
     async def step(self) -> None:
         if self.paused or self.current_notif is not None:
             pass  # paused still checks nothing; notifications need timing below
         now = time.time()
+
+        if not ALERT_DISABLE and ALERT_MINUTES > 0 and now >= self._next_alert_check:
+            self._next_alert_check = now + 15.0
+            await self._check_alerts(now)
 
         if self.paused:
             return
@@ -196,6 +295,13 @@ class NocDaemon:
             "email": self.last_email,
             "calendar": self.last_calendar,
             "sensors": self.last_sensors,
+            "calendar_alerts": {
+                "enabled": not ALERT_DISABLE and ALERT_MINUTES > 0,
+                "minutes": ALERT_MINUTES,
+                "priority": ALERT_PRIORITY,
+                "alerted_count": len(self.alerted),
+                "last": self.last_alert,
+            },
         }
 
     # -- control ----------------------------------------------------------

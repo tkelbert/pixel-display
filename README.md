@@ -24,8 +24,9 @@ examples/      sample generated art (orange cat astronaut)
 - **Native display features** — alarm slots, eco night dimming, mic music sync, graffiti
   pixel drawing, 12 persistent asset slots (clear/list).
 - **Desk NOC pages** — clock, system, weather, host, local LLM status (via the laptop
-  llama-swap tunnel on `:8096`), Gmail unread, next calendar event, room light/motion from
-  the UVC camera.
+  llama-swap tunnel on `:8096`), Gmail unread (important / recent by default), next calendar
+  event (ICS/Evolution/Thunderbird calendars) with priority-9 meeting alerts 10 min before,
+  and room light/motion from the UVC camera.
 - **Snake** — 16×16 grid in 2×2 blocks, playable from the remote UI, CLI (`pixelbridge snake`)
   or MCP tools (`snake_new`, `snake_step`, `snake_state`, `snake_stop`).
 - **Face-centred pixel cam** — `pixelcam --face` crops around the largest detected face.

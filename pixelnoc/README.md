@@ -12,11 +12,35 @@ Renders all pages into one looping animated GIF (`source: pixelnoc`) and uploads
 | **Weather** (5 s) | condition icon, big temp °F, H/L (from wttr.in, cached 15 min) |
 | **Host** (5 s) | uptime + disk usage bar |
 | **Local LLM** (5 s) | llama-swap state via the laptop tunnel (`http://127.0.0.1:8096/running`) |
-| **Mail** (5 s) | Gmail unread count and latest sender (IMAP, cached 3 min) |
-| **Next** (5 s) | next calendar event from ICS files/URL and time to it |
+| **Mail** (5 s) | Gmail unread count for the configured query and latest sender (IMAP, cached 3 min) |
+| **Next** (5 s) | next calendar event from ICS files/URL, Evolution or Thunderbird's cached calendars |
 | **Room** (5 s) | UVC camera luma (dark/dim/bright) and motion presence |
 
 Refreshed every 50 s (one full 40 s cycle plus buffer) so the clock and stats stay current.
+
+## Mail query
+
+By default the Mail page counts `is:unread is:important newer_than:14d` via Gmail's
+`X-GM-RAW` IMAP extension, so a huge historical inbox doesn't peg the display at 99+.
+Override with `PIXELNOC_GMAIL_QUERY` (any Gmail search syntax). Falls back to plain
+`UNSEEN` if the Gmail extension is unavailable.
+
+## Calendar and meeting alerts
+
+Calendar sources, in order:
+- `PIXELNOC_ICS_FILES`: colon-separated paths/globs (default `~/pixelnoc/calendar.ics`
+  plus Evolution's local calendar file)
+- `PIXELNOC_ICS_URL`: e.g. a Google Calendar secret iCal URL or an ICS subscription
+- Thunderbird's cached calendars: `~/.thunderbird/*/calendar-data/cache.sqlite`
+  (picked up automatically; refreshed when Thunderbird syncs)
+
+Meeting alerts: when an event starts within `PIXELNOC_ALERT_MINUTES` (default 10), the
+daemon posts a priority-9 bell notification (`<summary> in N min`, 12 s) through
+pixelbridge's notification hub. It runs even while Desk NOC is paused or yielding, skips
+alerts while the display is BLE-disconnected so they never fire stale, and persists
+already-alerted events in `~/pixelnoc/alerted.json` so restarts don't double-alert.
+Disable with `PIXELNOC_ALERT_DISABLE=1`; tune `PIXELNOC_ALERT_MINUTES`,
+`PIXELNOC_ALERT_PRIORITY`, `PIXELNOC_ALERT_SECONDS`.
 
 ## Config (env, on the desktop unit; `.env` is loaded by the service)
 
@@ -24,8 +48,11 @@ Refreshed every 50 s (one full 40 s cycle plus buffer) so the clock and stats st
 |---|---|---|
 | `PIXELNOC_LLAMASWAP_URL` | `http://127.0.0.1:8096` | llama-swap URL (desktop tunnel to laptop `:8090`) |
 | `PIXELNOC_GMAIL_USER` / `PIXELNOC_GMAIL_APP_PASSWORD` | — | Gmail IMAP unread summary (optional) |
-| `PIXELNOC_ICS_FILES` | `~/pixelnoc/calendar.ics` | colon-separated ICS paths/globs |
+| `PIXELNOC_GMAIL_QUERY` | `is:unread is:important newer_than:14d` | Gmail search used for the unread count |
+| `PIXELNOC_ICS_FILES` | `~/pixelnoc/calendar.ics:...evolution...calendar.ics` | colon-separated ICS paths/globs |
 | `PIXELNOC_ICS_URL` | — | optional ICS URL |
+| `PIXELNOC_ALERT_MINUTES` | `10` | meeting alert lead time in minutes (0 disables) |
+| `PIXELNOC_ALERT_DISABLE` | — | set `1` to turn meeting alerts off |
 | `PIXELNOC_CAMERA` | `/dev/video0` | UVC camera for the Room page |
 | `PIXELNOC_PAGE_SECONDS` | `5` | seconds per page |
 | `PIXELNOC_REFRESH_SECONDS` | `50` | dashboard refresh interval |

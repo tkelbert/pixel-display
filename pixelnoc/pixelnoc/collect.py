@@ -229,14 +229,28 @@ class Collector:
             return out
         host = os.environ.get("PIXELNOC_GMAIL_HOST", "imap.gmail.com")
         port = int(os.environ.get("PIXELNOC_GMAIL_PORT", "993"))
+        query = os.environ.get("PIXELNOC_GMAIL_QUERY", "is:unread is:important newer_than:14d").strip()
+        out["query"] = query
         conn = None
         try:
             conn = imaplib.IMAP4_SSL(host, port, timeout=8)
             conn.login(user, password)
             typ, data = conn.select("INBOX", readonly=True)
             total = int(data[0]) if typ == "OK" and data and data[0] else 0
-            typ, data = conn.search(None, "UNSEEN")
-            ids = data[0].split() if typ == "OK" and data and data[0] else []
+            ids: list[bytes] = []
+            raw_ok = False
+            if query:
+                try:
+                    q = '"' + query.replace('"', "") + '"'
+                    typ, data = conn.search(None, "X-GM-RAW", q)
+                    if typ == "OK":
+                        raw_ok = True
+                        ids = data[0].split() if data and data[0] else []
+                except Exception:
+                    raw_ok = False
+            if not raw_ok:
+                typ, data = conn.search(None, "UNSEEN")
+                ids = data[0].split() if typ == "OK" and data and data[0] else []
             out["unread"] = len(ids)
             out["total"] = total
             target = ids[-1] if ids else None
@@ -384,7 +398,9 @@ class Collector:
             return self._calendar
         now = dt.datetime.now()
         paths = []
-        for part in os.environ.get("PIXELNOC_ICS_FILES", "~/pixelnoc/calendar.ics").split(":"):
+        default_files = "~/pixelnoc/calendar.ics:~/.local/share/evolution/calendar/system/calendar.ics"
+        files_env = os.environ.get("PIXELNOC_ICS_FILES", default_files)
+        for part in files_env.split(":"):
             part = os.path.expanduser(part.strip())
             if not part:
                 continue
@@ -395,24 +411,31 @@ class Collector:
         for p in paths:
             try:
                 with open(p, "r", encoding="utf-8", errors="replace") as fh:
-                    texts.append(fh.read())
+                    text = fh.read()
+                    if "BEGIN:VEVENT" in text:
+                        texts.append(text)
             except OSError:
                 pass
+        out_err: str | None = None
         if url:
             try:
                 with urllib.request.urlopen(url, timeout=6) as resp:
-                    texts.append(resp.read().decode("utf-8", errors="replace"))
-            except Exception:
-                pass
-        out: dict[str, Any] = {"ok": True, "configured": bool(paths or url), "event": None,
-                               "error": None, "fetched": now_ts}
-        if not texts:
+                    text = resp.read().decode("utf-8", errors="replace")
+                    if "BEGIN:VEVENT" in text:
+                        texts.append(text)
+            except Exception as exc:
+                out_err = f"{type(exc).__name__}: {exc}"
+        tb_events = self._thunderbird_events(now)
+        out: dict[str, Any] = {"ok": True, "configured": bool(texts or tb_events or paths or url),
+                               "event": None, "events": [], "error": None, "fetched": now_ts}
+        if not texts and not tb_events:
             if not out["configured"]:
                 out["error"] = "no calendar files"
+            elif out_err:
+                out["error"] = out_err
             self._calendar, self._calendar_ts = out, now_ts
             return out
-        best: dict[str, Any] | None = None
-        best_start: dt.datetime | None = None
+        occurrences: list[dict[str, Any]] = []
         try:
             for text in texts:
                 for ev in self._parse_ics(text):
@@ -420,33 +443,60 @@ class Collector:
                     end = ev["end"]
                     duration = end - start
                     if end < now:
-                        if ev.get("rrule"):
-                            nxt = self._rrule_next(ev, now)
-                            if nxt is None:
-                                continue
-                            start, end = nxt, nxt + duration
-                        else:
+                        if not ev.get("rrule"):
                             continue
-                    ongoing = start <= now < end
-                    key = (0, now) if ongoing else (1, start)
-                    if best is None or (best_start is not None and (
-                            (ongoing and best.get("ongoing") is not True) or
-                            (not best.get("ongoing") and start < best_start))):
-                        best = {"summary": ev["summary"], "start": start, "end": end,
-                                "all_day": ev["all_day"], "ongoing": ongoing}
-                        best_start = start
+                        nxt = self._rrule_next(ev, now)
+                        if nxt is None:
+                            continue
+                        start, end = nxt, nxt + duration
+                    occurrences.append({"summary": ev["summary"], "start": start, "end": end,
+                                        "all_day": ev["all_day"], "ongoing": start <= now < end})
+            occurrences.extend(tb_events)
         except Exception as exc:
             out["error"] = f"{type(exc).__name__}: {exc}"
-        if best is not None:
-            out["event"] = {
-                "summary": best["summary"],
-                "start_ts": best["start"].timestamp(),
-                "end_ts": best["end"].timestamp(),
-                "all_day": best["all_day"],
-                "ongoing": best["ongoing"],
-                "start_iso": best["start"].isoformat(timespec="minutes"),
+        if out_err and not occurrences:
+            out["error"] = out_err
+        occurrences.sort(key=lambda o: (0 if o["ongoing"] else 1, o["start"]))
+        def _ev_pub(o: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "summary": o["summary"],
+                "start_ts": o["start"].timestamp(),
+                "end_ts": o["end"].timestamp(),
+                "all_day": o["all_day"],
+                "ongoing": o["ongoing"],
+                "start_iso": o["start"].isoformat(timespec="minutes"),
             }
+        out["events"] = [_ev_pub(o) for o in occurrences[:20]]
+        if out["events"]:
+            out["event"] = out["events"][0]
         self._calendar, self._calendar_ts = out, now_ts
+        return out
+
+    def _thunderbird_events(self, now: dt.datetime) -> list[dict[str, Any]]:
+        """Upcoming events from Thunderbird's cached calendar stores (Owl/O365, CalDAV, local)."""
+        import sqlite3
+        base = os.path.expanduser(os.environ.get("PIXELNOC_THUNDERBIRD_DIR", "~/.thunderbird"))
+        out: list[dict[str, Any]] = []
+        for db in glob.glob(os.path.join(base, "*", "calendar-data", "cache.sqlite")):
+            try:
+                conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
+                try:
+                    rows = conn.execute(
+                        "select title, event_start, event_end from cal_events").fetchall()
+                finally:
+                    conn.close()
+            except Exception:
+                continue
+            for title, start_us, end_us in rows:
+                try:
+                    start = dt.datetime.fromtimestamp(float(start_us) / 1_000_000.0)
+                    end = dt.datetime.fromtimestamp(float(end_us) / 1_000_000.0)
+                except Exception:
+                    continue
+                if end < now:
+                    continue
+                out.append({"summary": str(title or "(no title)"), "start": start, "end": end,
+                            "all_day": False, "ongoing": start <= now < end})
         return out
 
     # ---- room sensors (ESP32-S3 UVC camera luma / motion) ----------------
