@@ -19,8 +19,10 @@ examples/      sample generated art (orange cat astronaut)
 
 - **Notifications with priorities** — `pixelnotify "build done" --icon check --priority 8`
   (also `pixelbridge notify ...` and MCP tool `notify`). Higher priority preempts lower.
-- **Remote UI** — open `http://<desktop>:8787/remote` from a phone/browser on the tailnet:
-  live preview, notification form, brightness, pet/NOC controls, Snake D-pad.
+- **Remote UI (PWA)** — open `https://tom-ms-7d75.tail52a141.ts.net:8445/remote`
+  (tailnet only, proxied to `127.0.0.1:8787` via `tailscale serve`) or install it to a phone
+  home screen: live preview, notification form + history, brightness, pet/NOC controls,
+  Snake D-pad, slot gallery upload/clear, alarm/eco editors, selfie button.
 - **Native display features** — alarm slots, eco night dimming, mic music sync, graffiti
   pixel drawing, 12 persistent asset slots (clear/list).
 - **Desk NOC pages** — clock, system, weather, host, local LLM status (via the laptop
@@ -66,17 +68,38 @@ systemctl --user daemon-reload
 systemctl --user enable --now pixelbridge pixelpet pixelnoc
 ```
 
-Clone this repo so the folders live at `~/pixelbridge`, `~/pixelpet`, `~/pixelnoc`,
-`~/pixelcam`. The `.service` files use absolute paths under `/home/theeverjew`.
+The live folders on the desktop are `~/pixelbridge`, `~/pixelpet`, `~/pixelnoc`,
+`~/pixelcam`; `/home/theeverjew/pixel-display` is a checkout of this repo for reference.
+The `.service` files use absolute paths under `/home/theeverjew`.
+
+Desktop extras installed alongside:
+- `~/pixelnoc/.env` (0600): `PIXELNOC_GMAIL_USER`, `PIXELNOC_GMAIL_APP_PASSWORD`,
+  `PIXELNOC_GITHUB_TOKEN` (loaded by `pixelnoc.service` via `EnvironmentFile=`).
+- `~/.local/bin/pixelnotify` and `~/.local/bin/pixelagent` wrappers into the pixelbridge venv.
+- `~/.config/systemd/user/pixelnotify@.service` plus `notify-failure.conf` drop-ins on
+  `pixelbridge`, `pixelpet`, `pixelnoc`, `laptop-llm-tunnel`, `model-switch`, `atlas-web`,
+  `claude-screen`, `opencode-worker`.
+- Persistent state: `~/pixelbridge/.state/slots.json`, `~/pixelnoc/alerted.json`,
+  `~/pixelnoc/github_seen.json`, `~/pixelnoc/email_seen.json`.
+- `~/pixelcam/.venv` with OpenCV 4.x for `pixelcam --face`.
+- `tailscale serve --bg --https=8445 http://127.0.0.1:8787` for the tailnet-only remote UI.
 
 ## Setup on the laptop
 
 `pixelart` is a single Python script (needs Pillow) that calls `~/code/qwen-image-2.1/qwen-image`
-and pushes to the desktop with `pp-cli`:
+and pushes to the desktop with `pp-cli` (or directly over HTTP when `PIXELART_BRIDGE_URL` /
+`--bridge-url` is set):
 
 ```sh
 ln -sf ~/pixel-display/pixelart/pixelart ~/.local/bin/pixelart
 pixelart "an orange cat astronaut floating in space"
+ln -sf ~/pixelart/pixelart-daily ~/.local/bin/pixelart-daily
+cp pixelart/pixelart-daily.service pixelart/pixelart-daily.timer ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now pixelart-daily.timer
 ```
+
+`~/pixelart/pixelart-daily` runs at 08:30 daily and stores the result in display slot 11;
+`~/.local/bin/pixelagent` (`waiting|done|error|working|notify`) is wired into Claude Code
+`Stop` and `Notification` hooks.
 
 See each subdirectory's README for usage, API endpoints and flags.
