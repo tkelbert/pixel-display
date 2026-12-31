@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import os
+import subprocess
 import tempfile
 import time
 import urllib.request
@@ -86,7 +87,23 @@ class Bridge:
         if hold_seconds > 0:
             self.external_hold_until = max(self.external_hold_until, now + min(hold_seconds, 86400.0))
 
+    @staticmethod
+    def _clear_stale_bluez(mac: str) -> None:
+        """BlueZ can keep a dead connection marked Connected: yes after a daemon restart;
+        the display then stops advertising and a scan never finds it."""
+        try:
+            info = subprocess.run(["bluetoothctl", "info", mac], capture_output=True,
+                                  text=True, timeout=3).stdout
+            if "Connected: yes" in info:
+                log.warning("clearing stale BlueZ connection for %s", mac)
+                subprocess.run(["bluetoothctl", "disconnect", mac], capture_output=True,
+                               text=True, timeout=5)
+                time.sleep(0.8)
+        except Exception as exc:
+            log.debug("stale BlueZ check failed: %s", exc)
+
     async def _new_client(self) -> IDotMatrixClient:
+        await asyncio.to_thread(self._clear_stale_bluez, self.mac)
         c = IDotMatrixClient(
             mac_address=self.mac,
             screen_size=ScreenSize.SIZE_32x32,
