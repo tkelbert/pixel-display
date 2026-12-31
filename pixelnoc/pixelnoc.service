@@ -5,6 +5,7 @@ Wants=pixelbridge.service
 
 [Service]
 Type=simple
+EnvironmentFile=-/home/theeverjew/pixelnoc/.env
 WorkingDirectory=/home/theeverjew/pixelnoc
 ExecStart=/home/theeverjew/pixelnoc/.venv/bin/pixelnoc serve
 Restart=on-failure

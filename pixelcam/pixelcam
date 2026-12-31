@@ -27,6 +27,8 @@ from typing import Any
 W = H = 32
 N_PIX = W * H
 FRAME_BYTES = N_PIX * 3
+FACE_W, FACE_H = 320, 240
+FACE_FRAME_BYTES = FACE_W * FACE_H * 3
 DEFAULT_BRIDGE = os.environ.get("PIXELBRIDGE_URL", "http://127.0.0.1:8787").rstrip("/")
 DEFAULT_DEVICE = os.environ.get("PIXELCAM_DEVICE", "/dev/video0")
 DEFAULT_PREVIEW_DIR = os.path.expanduser("~/Pictures/pixelcam")
@@ -225,11 +227,11 @@ class Bridge:
             return json.loads(resp.read().decode())
 
 
-def ffmpeg_cmd(device: str, once: bool) -> list[str]:
+def ffmpeg_cmd(device: str, once: bool, width: int = W, height: int = H) -> list[str]:
     cmd = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
         "-f", "v4l2", "-video_size", "640x480", "-i", device,
-        "-vf", "scale=32:32:flags=area",
+        "-vf", f"scale={width}:{height}:flags=area",
         "-pix_fmt", "rgb24", "-f", "rawvideo",
     ]
     if once:
@@ -248,7 +250,68 @@ def read_exact(stream, n: int) -> bytes | None:
     return bytes(buf)
 
 
-def capture_once(device: str) -> bytes:
+class FaceCropper:
+    """Find the largest face in a 320x240 RGB frame and crop a square around it."""
+
+    def __init__(self, margin: float = 1.6):
+        import cv2  # optional dependency, only needed for --face
+        import numpy as np
+        self.cv2 = cv2
+        self.np = np
+        self.margin = max(1.0, min(3.0, margin))
+        path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
+        self.cascade = cv2.CascadeClassifier(path)
+        if self.cascade.empty():
+            raise RuntimeError(f"could not load Haar cascade: {path}")
+        self.smooth: tuple[float, float, float] | None = None
+        self.miss = 0
+
+    def crop(self, raw: bytes) -> bytes:
+        cv2, np = self.cv2, self.np
+        frame = np.frombuffer(raw, dtype=np.uint8).reshape(FACE_H, FACE_W, 3)
+        gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+        faces = self.cascade.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(24, 24))
+        if len(faces):
+            x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+            cx, cy, side = x + w / 2.0, y + h / 2.0, max(w, h) * self.margin
+            self.miss = 0
+            if self.smooth is None:
+                self.smooth = (cx, cy, side)
+            else:
+                a = 0.55
+                self.smooth = (self.smooth[0] * (1 - a) + cx * a,
+                               self.smooth[1] * (1 - a) + cy * a,
+                               self.smooth[2] * (1 - a) + side * a)
+        else:
+            self.miss += 1
+            if self.smooth is None or self.miss > 20:
+                # no face: fall back to a centered square
+                side = min(FACE_W, FACE_H)
+                cx, cy = FACE_W / 2.0, FACE_H / 2.0
+                self.smooth = None
+            else:
+                cx, cy, side = self.smooth
+        if self.smooth is not None:
+            cx, cy, side = self.smooth
+        half = side / 2.0
+        x0 = int(round(max(0, min(FACE_W - side, cx - half))))
+        y0 = int(round(max(0, min(FACE_H - side, cy - half))))
+        x1 = int(round(min(FACE_W, x0 + side)))
+        y1 = int(round(min(FACE_H, y0 + side)))
+        roi = frame[y0:y1, x0:x1]
+        small = cv2.resize(roi, (W, H), interpolation=cv2.INTER_AREA)
+        return small.tobytes()
+
+
+def capture_once(device: str, face: FaceCropper | None = None) -> bytes:
+    if face is not None:
+        res = subprocess.run(ffmpeg_cmd(device, once=True, width=FACE_W, height=FACE_H),
+                             capture_output=True, timeout=15)
+        raw = res.stdout[-FACE_FRAME_BYTES:] if len(res.stdout) >= FACE_FRAME_BYTES else b""
+        if res.returncode != 0 or len(raw) != FACE_FRAME_BYTES:
+            err = res.stderr.decode(errors="replace")[-300:]
+            raise RuntimeError(f"ffmpeg capture failed (rc={res.returncode}): {err}")
+        return face.crop(raw)
     res = subprocess.run(ffmpeg_cmd(device, once=True), capture_output=True, timeout=15)
     if res.returncode != 0 or len(res.stdout) < FRAME_BYTES:
         err = res.stderr.decode(errors="replace")[-300:]
@@ -275,8 +338,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--brightness", type=int, default=None, help="optionally set display brightness before streaming")
     p.add_argument("--preview-dir", default=DEFAULT_PREVIEW_DIR, help="where to save last.png / last_big.png previews")
     p.add_argument("--no-push", action="store_true", help="do not push to the display (preview/test only)")
+    p.add_argument("--face", action="store_true", help="center-crop on the largest detected face (needs OpenCV in ~/pixelcam/.venv)")
+    p.add_argument("--face-margin", type=float, default=1.6, help="square crop margin around the face (default 1.6)")
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
+
+    cropper: FaceCropper | None = None
+    if args.face:
+        try:
+            import cv2  # noqa: F401
+        except ImportError:
+            venv_py = os.path.expanduser("~/pixelcam/.venv/bin/python")
+            if os.path.isfile(venv_py) and os.path.abspath(sys.executable) != os.path.abspath(venv_py):
+                os.execv(venv_py, [venv_py, os.path.abspath(__file__), *sys.argv[1:]])
+            print("ERROR: --face needs OpenCV; create ~/pixelcam/.venv and "
+                  "pip install opencv-python-headless numpy", file=sys.stderr)
+            return 1
+        cropper = FaceCropper(margin=args.face_margin)
 
     proc = Processor(mode=args.mode, levels=args.levels, gamma=args.gamma, auto=args.auto,
                      target=args.target, dither=args.dither, dither_strength=args.dither_strength,
@@ -304,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     # ---- single snapshot mode -------------------------------------------
     if args.once:
         try:
-            raw = capture_once(args.device)
+            raw = capture_once(args.device, cropper)
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
@@ -324,7 +402,8 @@ def main(argv: list[str] | None = None) -> int:
     # ---- streaming mode -------------------------------------------------
     if not args.no_push and args.brightness is None:
         pass
-    cmd = ffmpeg_cmd(args.device, once=False)
+    cmd = (ffmpeg_cmd(args.device, once=False, width=FACE_W, height=FACE_H) if cropper is not None
+           else ffmpeg_cmd(args.device, once=False))
     ff = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     stop = {"flag": False}
 
@@ -350,11 +429,13 @@ def main(argv: list[str] | None = None) -> int:
                 break
             if args.frames and pushed >= args.frames:
                 break
-            raw = read_exact(ff.stdout, FRAME_BYTES)
+            raw = read_exact(ff.stdout, FACE_FRAME_BYTES if cropper is not None else FRAME_BYTES)
             if raw is None:
                 log("[pixelcam] camera stream ended")
                 break
             frames_read += 1
+            if cropper is not None:
+                raw = cropper.crop(raw)
             # skip stale frames if the camera is faster than the display link: drain to latest
             out = proc.process(raw)
             last_out = out

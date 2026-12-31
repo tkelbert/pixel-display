@@ -100,6 +100,36 @@ iDotMatrix phone app (or disconnect the phone's Bluetooth) while the daemon is c
 ~/pixelbridge/.venv/bin/python ~/pixelbridge/smoke_test.py
 ```
 
+## Notifications, remote UI and extra modes
+
+```sh
+PB=~/pixelbridge/.venv/bin/pixelbridge
+~/.local/bin/pixelnotify "build finished" --icon check --priority 8 --duration 8
+$PB notify "backup done" --icon check
+$PB alarm --hour 7 --minute 30 --weekdays mon-fri      # native alarm (slot 0)
+$PB alarm --hour 7 --minute 30 --disable
+$PB eco --start 23:00 --end 07:00 --brightness 10      # native night dimming
+$PB music scene --type 2 --sensitivity 60              # native mic music sync
+$PB music stop
+$PB graffiti 10,10,#ff0000 11,10,#00ff00 --clear
+$PB slots
+$PB slots --clear 0 1 2
+$PB snake new
+$PB snake step --dir right
+$PB snake state
+$PB snake stop
+```
+
+HTTP additions: `POST /notify` (`text`, `duration`, `priority` 1-10, `color`, `icon`),
+`POST /notify/clear`, `POST /alarm`, `POST /eco`, `POST /music`, `POST /graffiti`,
+`GET /slots`, `POST /slots/clear`, `GET/POST /game/snake*`, `GET /preview.png`,
+`GET /remote` (phone remote page), `GET /remote/status`, `POST /remote/pet`,
+`POST /remote/noc`. `GET /` redirects to `/remote`.
+
+The notification hub runs inside the daemon: it shows an optional icon (bell, mail, check,
+alert, heart, chat, info) for ~1.5 s then a scrolling message, holds Pixel Pet / Desk NOC
+for the duration, and lets priority 10 alerts preempt lower-priority messages.
+
 ## Hold (pause the pixelpet)
 
 Any drawing command accepts `--hold N` (or JSON `"hold_seconds": N`) to keep the pixelpet

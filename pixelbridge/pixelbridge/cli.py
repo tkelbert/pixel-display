@@ -135,6 +135,55 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("mcp", help="Run the MCP stdio server")
     add_common(sp)
 
+    sp = sub.add_parser("notify", help="Queue a notification (priority 1-10, optional icon)")
+    sp.add_argument("text", nargs="+")
+    sp.add_argument("--duration", type=float, default=10.0)
+    sp.add_argument("--priority", type=int, default=5)
+    sp.add_argument("--color", help="#RRGGBB")
+    sp.add_argument("--icon", help="bell, mail, check, alert, heart, chat, info")
+    add_common(sp)
+
+    sp = sub.add_parser("alarm", help="Set or disable a native alarm on the display")
+    sp.add_argument("--slot", type=int, default=0)
+    sp.add_argument("--hour", type=int, required=True)
+    sp.add_argument("--minute", type=int, required=True)
+    sp.add_argument("--weekdays", help="e.g. mon-fri or 0,2,4 (omit for one-shot)")
+    sp.add_argument("--ring-duration", type=int, default=10)
+    sp.add_argument("--buzzer", action=argparse.BooleanOptionalAction, default=True)
+    sp.add_argument("--sync-time", action=argparse.BooleanOptionalAction, default=True)
+    sp.add_argument("--image", help="PNG/GIF shown while the alarm rings")
+    sp.add_argument("--disable", action="store_true")
+    add_common(sp)
+
+    sp = sub.add_parser("eco", help="Configure the display's night dimming (eco mode)")
+    sp.add_argument("--start", default="23:00", help="HH:MM quiet start (default 23:00)")
+    sp.add_argument("--end", default="07:00", help="HH:MM quiet end (default 07:00)")
+    sp.add_argument("--brightness", type=int, default=10, help="eco brightness 0-255 (default 10)")
+    sp.add_argument("--disable", action="store_true")
+    add_common(sp)
+
+    sp = sub.add_parser("music", help="Native mic music-sync scenes / rhythm")
+    sp.add_argument("action", nargs="?", default="scene", choices=["scene", "rhythm", "stop"])
+    sp.add_argument("--type", type=int, default=1, help="scene 1-255 (default 1)")
+    sp.add_argument("--sensitivity", type=int, default=50, help="mic sensitivity 0-100")
+    sp.add_argument("--value", type=int, default=1, help="rhythm loudness 0-255")
+    add_common(sp)
+
+    sp = sub.add_parser("graffiti", help="Draw individual pixels (x,y,#rrggbb ...) with graffiti mode")
+    sp.add_argument("pixels", nargs="+", help="pixels as x,y,#rrggbb")
+    sp.add_argument("--clear", action="store_true", help="clear the screen first")
+    add_common(sp)
+
+    sp = sub.add_parser("slots", help="List or clear the 12 persistent device asset slots")
+    sp.add_argument("--clear", nargs="+", type=int, metavar="SLOT", help="clear these slots (0-11)")
+    add_common(sp)
+
+    sp = sub.add_parser("snake", help="Play Snake on the display (new/step/state/stop)")
+    sp.add_argument("action", nargs="?", default="state", choices=["new", "step", "state", "stop"])
+    sp.add_argument("--dir", dest="direction", help="up/down/left/right (for step)")
+    sp.add_argument("--seed", type=int)
+    add_common(sp)
+
     args = p.parse_args(argv)
     if getattr(args, "url", None):
         import os
@@ -195,6 +244,65 @@ def main(argv: list[str] | None = None) -> int:
         return _run(call, "POST", "/score", _hold({"a": args.a, "b": args.b}))
     if cmd == "effect":
         return _run(call, "POST", "/effect", _hold({"style": args.style, "colors": args.colors}))
+    if cmd == "notify":
+        payload: dict[str, Any] = {"text": " ".join(args.text), "duration": args.duration,
+                                   "priority": args.priority}
+        if args.color:
+            payload["color"] = args.color
+        if args.icon:
+            payload["icon"] = args.icon
+        return _run(call, "POST", "/notify", payload, timeout=30)
+    if cmd == "alarm":
+        payload = {"slot": args.slot, "hour": args.hour, "minute": args.minute,
+                   "ring_duration": args.ring_duration, "buzzer": args.buzzer,
+                   "sync_time": args.sync_time, "disable": args.disable}
+        if args.weekdays:
+            payload["weekdays"] = args.weekdays
+        if args.image:
+            try:
+                with open(args.image, "rb") as fh:
+                    payload["data"] = base64.b64encode(fh.read()).decode()
+            except OSError as exc:
+                print(f"ERROR: cannot read {args.image}: {exc}", file=sys.stderr)
+                return 1
+            payload["filename"] = args.image.rsplit("/", 1)[-1]
+        return _run(call, "POST", "/alarm", payload, timeout=300)
+    if cmd == "eco":
+        def _hm(s: str) -> tuple[int, int]:
+            h, _, m = str(s).partition(":")
+            return int(h), int(m or 0)
+        sh, sm = _hm(args.start)
+        eh, em = _hm(args.end)
+        return _run(call, "POST", "/eco", {
+            "enabled": not args.disable, "start_hour": sh, "start_minute": sm,
+            "end_hour": eh, "end_minute": em, "eco_brightness": args.brightness,
+        })
+    if cmd == "music":
+        payload = {"action": args.action, "type": args.type, "sensitivity": args.sensitivity,
+                   "value": args.value}
+        return _run(call, "POST", "/music", payload, timeout=30)
+    if cmd == "graffiti":
+        pixels = []
+        for spec in args.pixels:
+            parts = spec.split(",", 2)
+            if len(parts) != 3:
+                print(f"ERROR: pixel must be x,y,#rrggbb: {spec!r}", file=sys.stderr)
+                return 2
+            pixels.append({"x": int(parts[0]), "y": int(parts[1]), "color": parts[2]})
+        return _run(call, "POST", "/graffiti", {"pixels": pixels, "clear": args.clear}, timeout=60)
+    if cmd == "slots":
+        if args.clear:
+            return _run(call, "POST", "/slots/clear", {"slots": args.clear}, timeout=120)
+        return _run(call, "GET", "/slots")
+    if cmd == "snake":
+        if args.action == "new":
+            payload = {} if args.seed is None else {"seed": args.seed}
+            return _run(call, "POST", "/game/snake/new", payload, timeout=60)
+        if args.action == "step":
+            return _run(call, "POST", "/game/snake/step", {"dir": args.direction}, timeout=60)
+        if args.action == "stop":
+            return _run(call, "POST", "/game/snake/stop", {}, timeout=30)
+        return _run(call, "GET", "/game/snake")
     if cmd == "image":
         try:
             with open(args.path, "rb") as fh:
@@ -228,6 +336,35 @@ def main(argv: list[str] | None = None) -> int:
         return _run(call, "POST", "/frame", _hold({"data": base64.b64encode(data).decode(), "filename": args.path.rsplit("/", 1)[-1]}), timeout=120)
     p.error(f"unknown command: {cmd}")
     return 2
+
+
+def notify_main(argv: list[str] | None = None) -> int:
+    """Standalone `pixelnotify` command (same as `pixelbridge notify`)."""
+    p = argparse.ArgumentParser(prog="pixelnotify", description="Queue a notification on the 32x32 pixel display")
+    p.add_argument("text", nargs="+")
+    p.add_argument("--duration", type=float, default=10.0, help="seconds (default 10)")
+    p.add_argument("--priority", type=int, default=5, help="1-10 (default 5; 10 preempts lower)")
+    p.add_argument("--color", default=None, help="#RRGGBB (default cyan)")
+    p.add_argument("--icon", default=None, help="bell, mail, check, alert, heart, chat, info")
+    p.add_argument("--url", default=None)
+    args = p.parse_args(argv)
+    if args.url:
+        import os
+        os.environ["PIXELBRIDGE_URL"] = args.url
+    payload: dict[str, Any] = {"text": " ".join(args.text), "duration": args.duration,
+                               "priority": args.priority}
+    if args.color:
+        payload["color"] = args.color
+    if args.icon:
+        payload["icon"] = args.icon
+    try:
+        res = call("POST", "/notify", payload, timeout=30)
+    except BridgeError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    q = res.get("queue_len", 0)
+    print(f"queued: {res.get('queued')!r} (priority {res.get('priority')}, {res.get('duration')}s, {q} waiting)")
+    return 0
 
 
 if __name__ == "__main__":

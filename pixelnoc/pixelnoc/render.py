@@ -270,13 +270,139 @@ def render_host(stats: dict[str, Any]) -> Image.Image:
     return im
 
 
+def render_llm(llm: dict[str, Any] | None) -> Image.Image:
+    im = canvas()
+    draw_text(im, 16, 1, "LLM", DIM, F3, "center")
+    if not llm or not llm.get("ok"):
+        draw_text(im, 16, 10, "OFFLINE", RED, F3, "center")
+        draw_text(im, 16, 20, "NO LINK", DIM, F3, "center")
+        return im
+    model = llm.get("model")
+    if model:
+        import re
+        short = re.split(r"[-_/.:]", str(model).strip())[0].upper()[:8] or "MODEL"
+        draw_text(im, 16, 11, short, GREEN, F3, "center")
+        draw_text(im, 16, 22, "BUSY", CYAN, F3, "center")
+    else:
+        draw_text(im, 16, 11, "IDLE", SOFT, F3, "center")
+        mc = llm.get("models")
+        if mc:
+            draw_text(im, 16, 22, f"{mc} MODELS"[:8], DIM, F3, "center")
+    return im
+
+
+def render_email(em: dict[str, Any] | None) -> Image.Image:
+    im = canvas()
+    draw_text(im, 16, 1, "MAIL", DIM, F3, "center")
+    if not em or not em.get("configured"):
+        draw_text(im, 16, 10, "NOT SET", DIM, F3, "center")
+        return im
+    if not em.get("ok"):
+        draw_text(im, 16, 10, "OFFLINE", RED, F3, "center")
+        return im
+    unread = int(em.get("unread") or 0)
+    txt = str(min(unread, 99))
+    if unread > 0:
+        w = len(txt) * 6 - 1
+        draw_text(im, (W - w) // 2, 7, txt, YELLOW, F5)
+    else:
+        draw_text(im, 16, 10, "ZERO", GREEN, F3, "center")
+    draw_text(im, 16, 19, "UNREAD", SOFT, F3, "center")
+    frm = str(em.get("from") or "").strip()[:8]
+    if frm:
+        draw_text(im, 16, 26, frm, DIM, F3, "center")
+    return im
+
+
+def _wrap_chunks(text: str, width: int = 8, lines: int = 2) -> list[str]:
+    text = " ".join(str(text).split()).upper()
+    if not text:
+        return []
+    out: list[str] = []
+    cur = ""
+    for word in text.split():
+        word = word[:width]
+        cand = word if not cur else cur + " " + word
+        if len(cand) <= width:
+            cur = cand
+        else:
+            if cur:
+                out.append(cur)
+            cur = word
+        if len(out) >= lines:
+            return out[:lines]
+    if cur and len(out) < lines:
+        out.append(cur)
+    return out[:lines]
+
+
+def render_calendar(cal: dict[str, Any] | None) -> Image.Image:
+    import time as _time
+    im = canvas()
+    draw_text(im, 16, 1, "NEXT", DIM, F3, "center")
+    if not cal or not cal.get("configured"):
+        draw_text(im, 16, 10, "NO CAL", DIM, F3, "center")
+        return im
+    if not cal.get("ok"):
+        draw_text(im, 16, 10, "ERROR", RED, F3, "center")
+        return im
+    ev = cal.get("event")
+    if not ev:
+        draw_text(im, 16, 9, "NO", DIM, F3, "center")
+        draw_text(im, 16, 16, "EVENTS", DIM, F3, "center")
+        return im
+    if ev.get("ongoing"):
+        draw_text(im, 16, 9, "NOW", GREEN, F3, "center")
+    else:
+        mins = max(0, int((float(ev.get("start_ts", _time.time())) - _time.time()) // 60))
+        if mins < 60:
+            delta = f"IN {mins}M"
+        elif mins < 24 * 60:
+            delta = f"IN {mins // 60}H"
+        else:
+            delta = f"IN {mins // (24 * 60)}D"
+        draw_text(im, 16, 9, delta, YELLOW, F3, "center")
+    lines = _wrap_chunks(str(ev.get("summary") or ""), 8, 2)
+    y = 18 if len(lines) <= 1 else 16
+    for line in lines:
+        draw_text(im, 16, y, line, WHITE, F3, "center")
+        y += 8
+    return im
+
+
+def render_sensors(sens: dict[str, Any] | None) -> Image.Image:
+    im = canvas()
+    draw_text(im, 16, 1, "ROOM", DIM, F3, "center")
+    if not sens or not sens.get("ok"):
+        draw_text(im, 16, 9, "NO CAM", RED, F3, "center")
+        draw_text(im, 16, 18, "OFFLINE", DIM, F3, "center")
+        return im
+    level = str(sens.get("level") or "?")
+    lcol = {"dark": PURPLE, "dim": YELLOW, "bright": CYAN}.get(level, DIM)
+    draw_text(im, 16, 8, level.upper()[:6], lcol, F3, "center")
+    luma = float(sens.get("luma") or 0.0)
+    draw_bar(im, 2, 16, 28, 3, min(1.0, luma / 120.0), lcol)
+    presence = str(sens.get("presence") or "quiet")
+    if presence == "motion":
+        draw_text(im, 16, 23, "MOTION", GREEN, F3, "center")
+    elif presence == "recent":
+        draw_text(im, 16, 23, "SEEN", SOFT, F3, "center")
+    else:
+        draw_text(im, 16, 23, "QUIET", DIM, F3, "center")
+    return im
+
+
 # ---------------------------------------------------------------------------
 # Dashboard GIF
 # ---------------------------------------------------------------------------
 
 def build_dashboard_gif(now: dt.datetime, stats: dict[str, Any],
-                        weather: dict[str, Any] | None, page_seconds: float = 8.0) -> bytes:
-    """All NOC pages as one looping GIF: clock (animated colon), system, weather, host."""
+                        weather: dict[str, Any] | None, page_seconds: float = 8.0,
+                        llm: dict[str, Any] | None = None,
+                        email: dict[str, Any] | None = None,
+                        calendar: dict[str, Any] | None = None,
+                        sensors: dict[str, Any] | None = None) -> bytes:
+    """All NOC pages as one looping GIF: clock, system, weather, host, LLM, mail, calendar, room."""
     frames: list[tuple[Image.Image, int]] = []
     n_clock = max(2, int(round(page_seconds)))
     for i in range(n_clock):
@@ -286,6 +412,10 @@ def build_dashboard_gif(now: dt.datetime, stats: dict[str, Any],
     night = now.hour < 6 or now.hour >= 19
     frames.append((render_weather(weather, night=night), rest_ms))
     frames.append((render_host(stats), rest_ms))
+    frames.append((render_llm(llm), rest_ms))
+    frames.append((render_email(email), rest_ms))
+    frames.append((render_calendar(calendar), rest_ms))
+    frames.append((render_sensors(sensors), rest_ms))
 
     gif_frames = [im.quantize(colors=64, method=Image.Quantize.MEDIANCUT) for im, _ in frames]
     durations = [d for _, d in frames]
@@ -302,12 +432,21 @@ def preview_sheet(path: str, now: dt.datetime | None = None) -> None:
     now = now or dt.datetime.now()
     stats = {"cpu": 27, "gpu": 64, "ram": 46, "disk": 60, "uptime": 2 * 86400 + 19 * 3600}
     wx = {"temp_f": 56, "hi": 61, "lo": 44, "cond": "Partly cloudy"}
+    llm = {"ok": True, "model": "qwen4-moe", "models": 14}
+    em = {"ok": True, "configured": True, "unread": 3, "from": "GitHub", "subject": "PR review"}
+    cal = {"ok": True, "configured": True,
+           "event": {"summary": "Standup meeting", "start_ts": now.timestamp() + 1500, "ongoing": False}}
+    sens = {"ok": True, "luma": 48.0, "level": "dim", "presence": "motion"}
     pages = [
         render_clock(now, True),
         render_clock(now, False),
         render_system(stats),
         render_weather(wx),
         render_host(stats),
+        render_llm(llm),
+        render_email(em),
+        render_calendar(cal),
+        render_sensors(sens),
     ]
     cell = 32 * 5
     sheet = Image.new("RGB", (cell * len(pages), cell), (10, 10, 14))

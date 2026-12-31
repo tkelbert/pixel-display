@@ -6,12 +6,29 @@ and the laptop-side pixel art generator.
 
 ```
 pixelbridge/   daemon + CLI + MCP server for the display (HTTP on 127.0.0.1:8787)
+               also: notification hub, phone remote UI (/remote), native alarm/eco/music-sync/graffiti,
+               slot management, Snake game
 pixelpet/      Mochi — ambient pixel cat that lives on the display (HTTP 8791)
-pixelnoc/      Desk NOC — clock / system / weather / host dashboard pages (HTTP 8792)
-pixelcam/      live 32×32 mirror from the desktop's ESP32-S3 UVC camera
+pixelnoc/      Desk NOC — clock, system, weather, host, local LLM, mail, calendar and room pages (HTTP 8792)
+pixelcam/      live 32×32 mirror from the desktop's ESP32-S3 UVC camera, optional --face framing
 pixelart/      laptop-side CLI: qwen-image → 32×32 pixel art → push over pp-cli
 examples/      sample generated art (orange cat astronaut)
 ```
+
+## Highlights
+
+- **Notifications with priorities** — `pixelnotify "build done" --icon check --priority 8`
+  (also `pixelbridge notify ...` and MCP tool `notify`). Higher priority preempts lower.
+- **Remote UI** — open `http://<desktop>:8787/remote` from a phone/browser on the tailnet:
+  live preview, notification form, brightness, pet/NOC controls, Snake D-pad.
+- **Native display features** — alarm slots, eco night dimming, mic music sync, graffiti
+  pixel drawing, 12 persistent asset slots (clear/list).
+- **Desk NOC pages** — clock, system, weather, host, local LLM status (via the laptop
+  llama-swap tunnel on `:8096`), Gmail unread, next calendar event, room light/motion from
+  the UVC camera.
+- **Snake** — 16×16 grid in 2×2 blocks, playable from the remote UI, CLI (`pixelbridge snake`)
+  or MCP tools (`snake_new`, `snake_step`, `snake_state`, `snake_stop`).
+- **Face-centred pixel cam** — `pixelcam --face` crops around the largest detected face.
 
 ## How the pieces fit together
 

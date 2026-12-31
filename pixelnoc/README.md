@@ -7,12 +7,28 @@ Renders all pages into one looping animated GIF (`source: pixelnoc`) and uploads
 
 | Page | Shows |
 |---|---|
-| **Clock** (6 s, blinking colon) | big `HH:MM`, date `MM/DD`, weekday |
-| **System** (6 s) | CPU / GPU / RAM usage bars with % |
-| **Weather** (6 s) | condition icon, big temp °F, H/L (from wttr.in, cached 15 min) |
-| **Host** (6 s) | uptime + disk usage bar |
+| **Clock** (5 s, blinking colon) | big `HH:MM`, date `MM/DD`, weekday |
+| **System** (5 s) | CPU / GPU / RAM usage bars with % |
+| **Weather** (5 s) | condition icon, big temp °F, H/L (from wttr.in, cached 15 min) |
+| **Host** (5 s) | uptime + disk usage bar |
+| **Local LLM** (5 s) | llama-swap state via the laptop tunnel (`http://127.0.0.1:8096/running`) |
+| **Mail** (5 s) | Gmail unread count and latest sender (IMAP, cached 3 min) |
+| **Next** (5 s) | next calendar event from ICS files/URL and time to it |
+| **Room** (5 s) | UVC camera luma (dark/dim/bright) and motion presence |
 
-Refreshed every 48 s (two full cycles) so the clock and stats stay current.
+Refreshed every 50 s (one full 40 s cycle plus buffer) so the clock and stats stay current.
+
+## Config (env, on the desktop unit; `.env` is loaded by the service)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PIXELNOC_LLAMASWAP_URL` | `http://127.0.0.1:8096` | llama-swap URL (desktop tunnel to laptop `:8090`) |
+| `PIXELNOC_GMAIL_USER` / `PIXELNOC_GMAIL_APP_PASSWORD` | — | Gmail IMAP unread summary (optional) |
+| `PIXELNOC_ICS_FILES` | `~/pixelnoc/calendar.ics` | colon-separated ICS paths/globs |
+| `PIXELNOC_ICS_URL` | — | optional ICS URL |
+| `PIXELNOC_CAMERA` | `/dev/video0` | UVC camera for the Room page |
+| `PIXELNOC_PAGE_SECONDS` | `5` | seconds per page |
+| `PIXELNOC_REFRESH_SECONDS` | `50` | dashboard refresh interval |
 
 ## Notifications
 

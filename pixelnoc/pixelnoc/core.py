@@ -20,8 +20,8 @@ log = logging.getLogger("pixelnoc")
 BRIDGE_URL = os.environ.get("PIXELBRIDGE_URL", "http://127.0.0.1:8787").rstrip("/")
 CONTROL_HOST = os.environ.get("PIXELNOC_HOST", "127.0.0.1")
 CONTROL_PORT = int(os.environ.get("PIXELNOC_PORT", "8792"))
-PAGE_SECONDS = float(os.environ.get("PIXELNOC_PAGE_SECONDS", "6"))
-REFRESH_SECONDS = float(os.environ.get("PIXELNOC_REFRESH_SECONDS", "48"))
+PAGE_SECONDS = float(os.environ.get("PIXELNOC_PAGE_SECONDS", "5"))
+REFRESH_SECONDS = float(os.environ.get("PIXELNOC_REFRESH_SECONDS", "50"))
 YIELD_SECONDS = float(os.environ.get("PIXELNOC_YIELD_SECONDS", "15"))
 WEATHER_TTL = float(os.environ.get("PIXELNOC_WEATHER_TTL", "900"))
 TICK_SECONDS = 1.0
@@ -40,6 +40,10 @@ class NocDaemon:
         self.last_error: str | None = None
         self.last_stats: dict[str, Any] | None = None
         self.last_weather: dict[str, Any] | None = None
+        self.last_llm: dict[str, Any] | None = None
+        self.last_email: dict[str, Any] | None = None
+        self.last_calendar: dict[str, Any] | None = None
+        self.last_sensors: dict[str, Any] | None = None
         self.push_count = 0
 
     # -- pixelbridge http (blocking helpers) -----------------------------
@@ -129,13 +133,24 @@ class NocDaemon:
             return
 
         if self.last_gif_ts == 0.0 or now >= self.next_refresh:
-            stats = await asyncio.to_thread(self.collector.stats)
-            weather = await asyncio.to_thread(self.collector.weather)
+            stats, weather, llm, email, cal, sensors = await asyncio.gather(
+                asyncio.to_thread(self.collector.stats),
+                asyncio.to_thread(self.collector.weather),
+                asyncio.to_thread(self.collector.llm),
+                asyncio.to_thread(self.collector.email),
+                asyncio.to_thread(self.collector.calendar),
+                asyncio.to_thread(self.collector.sensors),
+            )
             self.last_stats = stats
             self.last_weather = weather
+            self.last_llm = llm
+            self.last_email = email
+            self.last_calendar = cal
+            self.last_sensors = sensors
             try:
                 gif = await asyncio.to_thread(
-                    render.build_dashboard_gif, dt.datetime.now(), stats, weather, PAGE_SECONDS
+                    render.build_dashboard_gif, dt.datetime.now(), stats, weather, PAGE_SECONDS,
+                    llm, email, cal, sensors,
                 )
             except Exception as exc:
                 self.last_error = f"render failed: {exc}"
@@ -177,6 +192,10 @@ class NocDaemon:
             "last_error": self.last_error,
             "stats": self.last_stats,
             "weather": self.last_weather,
+            "llm": self.last_llm,
+            "email": self.last_email,
+            "calendar": self.last_calendar,
+            "sensors": self.last_sensors,
         }
 
     # -- control ----------------------------------------------------------

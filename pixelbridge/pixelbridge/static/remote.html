@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="var(--page)">
+<title>Pixel display</title>
+<link rel="stylesheet" href="/static/fonts.css">
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+  .screen { padding-top: 32px; gap: 32px; }
+  .brand { color: var(--ink); padding-top: 22px; }
+  .preview { width: 192px; height: 192px; image-rendering: pixelated; display: block; background: var(--well); border: 1px solid var(--edge); border-radius: 4px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
+  .field { display: grid; gap: 4px; }
+  input[type="number"] { max-width: 110px; }
+  .dpad { display: grid; grid-template-columns: repeat(3, 56px); gap: 4px; align-items: center; justify-items: center; }
+  .dpad button { width: 56px; }
+  .dpad .blank { width: 56px; height: 44px; }
+  .inline { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  label.check { display: inline-flex; gap: 8px; align-items: center; color: var(--ink); min-height: 44px; }
+  @media (max-width: 640px) { .screen { padding-left: 34px; } }
+</style>
+</head>
+<body>
+<main class="screen">
+<header class="axis">
+  <strong class="brand">pixelbridge</strong>
+  <div>
+    <h1>Pixel display</h1>
+    <p id="summary" aria-live="polite" class="quiet">Connecting to the daemon...</p>
+  </div>
+</header>
+
+<section class="axis">
+  <span>Screen</span>
+  <div>
+    <img id="preview" class="preview" width="192" height="192" alt="Latest frame on the 32x32 display">
+    <p id="preview-meta" class="small quiet">No frame yet.</p>
+  </div>
+</section>
+
+<section class="axis">
+  <label for="msg">Notification</label>
+  <div>
+    <form id="notify-form" class="field">
+      <input id="msg" name="msg" placeholder="Message to show on the display" autocomplete="off" maxlength="120">
+      <div class="row">
+        <div class="field">
+          <label for="icon" class="small quiet">Icon</label>
+          <select id="icon">
+            <option value="">None</option>
+            <option value="bell">Bell</option>
+            <option value="mail">Mail</option>
+            <option value="check">Check</option>
+            <option value="alert">Alert</option>
+            <option value="heart">Heart</option>
+            <option value="chat">Chat</option>
+            <option value="info">Info</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="priority" class="small quiet">Priority</label>
+          <select id="priority">
+            <option value="5">Normal</option>
+            <option value="8">High</option>
+            <option value="10">Alert</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="duration" class="small quiet">Seconds</label>
+          <input id="duration" type="number" value="10" min="1" max="900">
+        </div>
+        <div class="field">
+          <label for="tone" class="small quiet">Colour</label>
+          <select id="tone">
+            <option value="cyan">Cyan</option>
+            <option value="white">Ivory</option>
+            <option value="green">Green</option>
+            <option value="gold">Gold</option>
+            <option value="red">Red</option>
+            <option value="pink">Pink</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" class="primary" id="send">Send notification</button>
+        <span id="notify-result" class="small quiet" aria-live="polite"></span>
+      </div>
+    </form>
+  </div>
+</section>
+
+<section class="axis">
+  <label for="bright">Brightness</label>
+  <div>
+    <div class="inline">
+      <input id="bright" type="range" min="0" max="100" value="40">
+      <span id="bright-val" class="mono">40</span>
+    </div>
+    <div class="actions">
+      <button id="show-clock">Show clock</button>
+      <button id="clear">Clear screen</button>
+      <button id="power-off">Turn off</button>
+      <button id="power-on">Turn on</button>
+    </div>
+  </div>
+</section>
+
+<section class="axis">
+  <span>Mochi and Desk NOC</span>
+  <div>
+    <p id="pet-line" class="small">Mochi is loading.</p>
+    <div class="actions">
+      <button data-pet="pet">Pet</button>
+      <button data-pet="feed">Feed</button>
+      <button data-pet="play">Play</button>
+      <button data-pet="sleep">Sleep</button>
+      <button data-pet="wake">Wake</button>
+    </div>
+    <p id="noc-line" class="small quiet">Desk NOC is loading.</p>
+    <div class="actions">
+      <button data-noc="pause">Pause NOC</button>
+      <button data-noc="resume">Resume NOC</button>
+      <button data-noc="refresh">Refresh NOC</button>
+    </div>
+  </div>
+</section>
+
+<section class="axis">
+  <span>Snake</span>
+  <div>
+    <p id="snake-line" class="small">No game running.</p>
+    <div class="dpad" aria-label="Snake controls">
+      <span class="blank"></span>
+      <button data-dir="up" aria-label="Move up">Up</button>
+      <span class="blank"></span>
+      <button data-dir="left" aria-label="Move left">Left</button>
+      <button id="snake-new">New</button>
+      <button data-dir="right" aria-label="Move right">Right</button>
+      <span class="blank"></span>
+      <button data-dir="down" aria-label="Move down">Down</button>
+      <span class="blank"></span>
+    </div>
+    <div class="actions">
+      <button id="snake-stop">End game</button>
+    </div>
+  </div>
+</section>
+
+<footer class="axis">
+  <span>Mode</span>
+  <div class="actions">
+    <button id="theme">Switch light or dark</button>
+  </div>
+</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const TONE = { cyan: [0,224,255], white: [232,244,255], green: [0,255,136], gold: [255,210,63], red: [255,80,90], pink: [255,107,157] };
+let lastPreviewTs = 0, lastSnakeKey = '', lastMetaKey = '';
+const COLOR_OPTS = ["cyan","white","green","gold","red","pink"];
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json().catch(() => ({ ok: false, error: "bad response" }));
+  if (!r.ok || data.ok === false) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+
+function setResult(el, text, fault) {
+  el.textContent = text;
+  el.className = "small " + (fault ? "fault" : "quiet");
+}
+
+function ago(ts) {
+  if (!ts) return "never";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 2) return "just now";
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.round(s / 60) + "m ago";
+  return Math.round(s / 3600) + "h ago";
+}
+
+function render(data) {
+  const connected = data.connected;
+  const st = data.preview || {};
+  $("summary").innerHTML = connected
+    ? '<span class="signal">Connected.</span> <span class="quiet">' + (data.mac || "") + '</span>'
+    : '<span class="fault">Display not connected.</span> <span class="quiet">' + (data.last_error || "Check that pixelbridge can reach the display over Bluetooth.") + '</span>';
+  const metaKey = st.ts + "|" + st.source + "|" + st.kind + "|" + st.label;
+  if (st.ts && st.ts !== lastPreviewTs) {
+    lastPreviewTs = st.ts;
+    $("preview").src = "/preview.png?t=" + Math.round(st.ts * 1000);
+  }
+  if (metaKey !== lastMetaKey) {
+    lastMetaKey = metaKey;
+    $("preview-meta").textContent = st.ts ? (st.kind + ", " + (st.label || "") + ", " + ago(st.ts)) : "No frame yet.";
+  }
+  if (typeof data.brightness === "number" && document.activeElement !== $("bright")) {
+    $("bright").value = data.brightness;
+    $("bright-val").textContent = data.brightness;
+  }
+  const pet = data.pet;
+  if (data.pet_ok && pet) {
+    $("pet-line").innerHTML = '<strong>' + pet.name + '</strong> level ' + pet.level + ', energy ' + pet.energy + ', happiness ' + pet.happiness
+      + (pet.sleeping ? ', <span class="quiet">sleeping</span>' : '')
+      + ', <span class="quiet">showing ' + (data.pet_state || "nothing") + '</span>';
+  } else {
+    $("pet-line").innerHTML = '<span class="fault">Pixel Pet is not answering.</span>';
+  }
+  const noc = data.noc || {};
+  if (data.noc_ok) {
+    $("noc-line").textContent = "Desk NOC: " + (noc.paused ? "paused" : "running")
+      + (noc.yielding ? ", yielding to another display user" : "")
+      + (noc.current_notification ? ", showing \"" + noc.current_notification + "\"" : "")
+      + (typeof noc.last_push_age_s === "number" ? ", last push " + Math.round(noc.last_push_age_s) + "s ago" : "")
+      + (noc.last_error ? ", error: " + noc.last_error : "");
+    $("noc-line").className = "small " + (noc.last_error ? "fault" : "quiet");
+  } else {
+    $("noc-line").textContent = "Desk NOC is not answering.";
+    $("noc-line").className = "small fault";
+  }
+  const g = data.snake;
+  $("snake-line").textContent = g ? (g.alive ? ("Score " + g.score + ", length " + g.length + ", head " + g.head[0] + "," + g.head[1] + ", food " + g.food[0] + "," + g.food[1]) : ("Game over. Score " + g.score + ". Press New to play again.")) : "No game running.";
+  $("snake-line").className = "small " + (g && !g.alive ? "fault" : "");
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/remote/status", { cache: "no-store" });
+    render(await r.json());
+  } catch (e) {
+    $("summary").innerHTML = '<span class="fault">Cannot reach pixelbridge.</span> <span class="quiet">' + e.message + '</span>';
+  }
+}
+
+$("notify-form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const text = $("msg").value.trim();
+  if (!text) { setResult($("notify-result"), "Type a message first.", true); $("msg").focus(); return; }
+  const payload = { text, duration: Number($("duration").value) || 10, priority: Number($("priority").value) || 5, color: TONE[$("tone").value].join(",") };
+  if ($("icon").value) payload.icon = $("icon").value;
+  const btn = $("send");
+  btn.disabled = true; btn.textContent = "Sending";
+  try {
+    const res = await post("/notify", payload);
+    setResult($("notify-result"), res.deduped ? "Already queued." : "Queued, " + res.queue_len + " waiting.", false);
+    $("msg").value = "";
+  } catch (e) {
+    setResult($("notify-result"), e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "Send notification";
+    poll();
+  }
+});
+
+$("bright").addEventListener("input", () => { $("bright-val").textContent = $("bright").value; });
+$("bright").addEventListener("change", async () => {
+  try { await post("/brightness", { value: Number($("bright").value) }); } catch (e) { setResult($("notify-result"), e.message, true); }
+  poll();
+});
+$("show-clock").onclick = () => post("/clock", {}).then(poll);
+$("clear").onclick = () => post("/clear", {}).then(poll);
+$("power-off").onclick = () => post("/power", { on: false }).then(poll);
+$("power-on").onclick = () => post("/power", { on: true }).then(poll);
+
+document.querySelectorAll("[data-pet]").forEach(b => b.onclick = async () => {
+  try { await post("/remote/pet", { action: b.dataset.pet }); } catch (e) { setResult($("notify-result"), e.message, true); }
+  poll();
+});
+document.querySelectorAll("[data-noc]").forEach(b => b.onclick = async () => {
+  try { await post("/remote/noc", { action: b.dataset.noc }); } catch (e) { setResult($("notify-result"), e.message, true); }
+  poll();
+});
+
+$("snake-new").onclick = async () => { try { await post("/game/snake/new", {}); } catch (e) { setResult($("notify-result"), e.message, true); } poll(); };
+$("snake-stop").onclick = () => post("/game/snake/stop", {}).then(poll);
+document.querySelectorAll("[data-dir]").forEach(b => b.onclick = async () => {
+  try { await post("/game/snake/step", { dir: b.dataset.dir }); } catch (e) { setResult($("notify-result"), e.message, true); }
+  poll();
+});
+
+$("theme").onclick = () => {
+  const r = document.documentElement;
+  const dark = r.dataset.theme ? r.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  r.dataset.theme = dark ? "light" : "dark";
+};
+
+const q = new URLSearchParams(location.search);
+if (q.get("theme")) document.documentElement.dataset.theme = q.get("theme");
+poll();
+setInterval(poll, 2000);
+</script>
+</body>
+</html>

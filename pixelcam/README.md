@@ -15,7 +15,14 @@ Pure standard-library Python + `ffmpeg` (no venv needed).
 ~/pixelcam/pixelcam --seconds 30 --mode amber --levels 2   # 1-bit amber terminal
 ~/pixelcam/pixelcam --seconds 0                  # stream until Ctrl-C
 ~/pixelcam/pixelcam --seconds 10 --preview-dir ~/Pictures/pixelcam --no-push  # test only, no display
+~/pixelcam/pixelcam --seconds 30 --face --face-margin 1.6   # crop around the largest face
 ```
+
+`--face` uses OpenCV Haar detection on a 320×240 capture and crops a smoothed square around
+the largest face before the normal 32×32 palette processing. If system Python lacks `cv2`,
+`pixelcam` re-execs itself with `~/pixelcam/.venv/bin/python` when it exists
+(`pip install opencv-python-headless numpy`). Faces missing for >0.5 s fall back to a
+centred square crop.
 
 From the laptop:
 ```sh

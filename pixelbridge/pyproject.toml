@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 pixelbridge = "pixelbridge.cli:main"
+pixelnotify = "pixelbridge.cli:notify_main"
 pixelbridge-mcp = "pixelbridge.mcp_server:main"
 
 [tool.setuptools.packages.find]
