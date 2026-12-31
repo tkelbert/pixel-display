@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""pixelagent — notify the 32x32 pixel display from an AI agent or script.
+
+Presets:
+  pixelagent waiting "OpenCode"   -> chat icon, priority 8, "OpenCode is waiting for input"
+  pixelagent done "Claude Code"   -> check icon, priority 7, "Claude Code finished"
+  pixelagent error "Build"        -> alert icon, priority 9, "Build needs attention"
+  pixelagent working "Agent"      -> info icon, priority 4, "Agent started"
+  pixelagent notify "custom text" [--icon ...] [--priority N] [--duration S]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.request
+
+LOOPBACK_URL = os.environ.get("PIXELBRIDGE_URL", "http://127.0.0.1:8787").rstrip("/")
+REMOTE_URL = os.environ.get(
+    "PIXELBRIDGE_REMOTE_URL", "https://tom-ms-7d75.tail52a141.ts.net:8445"
+).rstrip("/")
+
+
+def _post(base_url: str, payload: dict, timeout: float = 5.0) -> dict:
+    req = urllib.request.Request(
+        base_url + "/notify",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode())
+    if not data.get("ok", False):
+        raise RuntimeError(data.get("error", "request failed"))
+    return data
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="pixelagent", description="Agent notifications for the pixel display")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("waiting", "done", "error", "working", "notify"):
+        sp = sub.add_parser(name)
+        sp.add_argument("label", nargs="*", default=[])
+        sp.add_argument("--duration", type=float, default=None)
+        sp.add_argument("--priority", type=int, default=None)
+        sp.add_argument("--icon", default=None)
+        sp.add_argument("--url", default=None, help="pixelbridge base URL")
+    args = p.parse_args(argv)
+
+    label = " ".join(args.label).strip() or "Agent"
+    presets = {
+        "waiting": ("{label} is waiting for input", "chat", 8, 15),
+        "done": ("{label} finished", "check", 7, 10),
+        "error": ("{label} needs attention", "alert", 9, 15),
+        "working": ("{label} started", "info", 4, 6),
+        "notify": (label, "info", 5, 8),
+    }
+    tpl, icon, priority, duration = presets[args.cmd]
+    text = label if args.cmd == "notify" else tpl.format(label=label)
+    if args.duration is not None:
+        duration = args.duration
+    if args.priority is not None:
+        priority = args.priority
+    if args.icon:
+        icon = args.icon
+    payload = {"text": text[:120], "icon": icon, "priority": int(priority),
+               "duration": float(duration), "source": "notify"}
+
+    if args.url:
+        urls = [args.url.rstrip("/")]
+    else:
+        urls = []
+        if os.environ.get("PIXELAGENT_URL"):
+            urls.append(os.environ["PIXELAGENT_URL"].rstrip("/"))
+        urls.extend([LOOPBACK_URL, REMOTE_URL])
+
+    last_exc: Exception | None = None
+    for base in urls:
+        try:
+            res = _post(base, payload)
+            print(f"queued: {res.get('queued', text)!r}")
+            return 0
+        except Exception as exc:
+            last_exc = exc
+    print(f"pixelagent: could not reach pixelbridge: {last_exc}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

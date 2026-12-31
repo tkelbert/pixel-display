@@ -4,7 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="var(--page)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pixel display">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Pixel display</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/icon-192.png">
 <link rel="stylesheet" href="/static/fonts.css">
 <link rel="stylesheet" href="/static/theme.css">
 <style>
@@ -20,6 +25,13 @@
   .inline { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   label.check { display: inline-flex; gap: 8px; align-items: center; color: var(--ink); min-height: 44px; }
+  input[type="time"] { max-width: 140px; }
+  .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 12px; }
+  .slot { display: grid; gap: 2px; justify-items: start; align-content: start; }
+  .thumb { width: 64px; height: 64px; image-rendering: pixelated; display: block; background: var(--well); border: 1px solid var(--edge); border-radius: 4px; }
+  .slot .small { font-size: 0.75rem; }
+  .slot button { min-height: 44px; font-size: 0.875rem; }
+  .notes { display: grid; gap: 4px; max-width: 60ch; }
   @media (max-width: 640px) { .screen { padding-left: 34px; } }
 </style>
 </head>
@@ -38,6 +50,10 @@
   <div>
     <img id="preview" class="preview" width="192" height="192" alt="Latest frame on the 32x32 display">
     <p id="preview-meta" class="small quiet">No frame yet.</p>
+    <div class="actions">
+      <button id="selfie">Take pixel selfie</button>
+      <span id="selfie-result" class="small quiet" aria-live="polite"></span>
+    </div>
   </div>
 </section>
 
@@ -89,6 +105,8 @@
         <span id="notify-result" class="small quiet" aria-live="polite"></span>
       </div>
     </form>
+    <p id="notify-state" class="small quiet">Queue empty.</p>
+    <div id="notify-history" class="small notes"></div>
   </div>
 </section>
 
@@ -130,6 +148,83 @@
       <button data-noc="resume">Resume NOC</button>
       <button data-noc="refresh">Refresh NOC</button>
     </div>
+    <div class="inline">
+      <label class="check"><input type="checkbox" id="auto-bright" checked> Auto brightness</label>
+      <label class="check"><input type="checkbox" id="auto-music" checked> Music to mic sync</label>
+    </div>
+  </div>
+</section>
+
+<section class="axis">
+  <span>Gallery</span>
+  <div>
+    <div class="slots" id="slots" aria-live="polite"></div>
+    <p id="slots-meta" class="small quiet">Loading slots...</p>
+    <div class="field">
+      <label for="file" class="small quiet">Image file (PNG, JPEG, GIF, WebP)</label>
+      <input id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp">
+      <div class="row">
+        <div class="field">
+          <label for="target" class="small quiet">Destination</label>
+          <select id="target">
+            <option value="live">Show now</option>
+            <option value="slot">Save to slot</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="slot" class="small quiet">Slot</label>
+          <select id="slot">
+            <option value="0">Slot 0</option><option value="1">Slot 1</option>
+            <option value="2">Slot 2</option><option value="3">Slot 3</option>
+            <option value="4">Slot 4</option><option value="5">Slot 5</option>
+            <option value="6">Slot 6</option><option value="7">Slot 7</option>
+            <option value="8">Slot 8</option><option value="9">Slot 9</option>
+            <option value="10">Slot 10</option><option value="11">Slot 11</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="dwell" class="small quiet">Dwell seconds</label>
+          <input id="dwell" type="number" value="5" min="1" max="3600">
+        </div>
+      </div>
+      <div class="actions">
+        <button id="upload">Upload image</button>
+        <span id="upload-result" class="small quiet" aria-live="polite"></span>
+      </div>
+    </div>
+    <p class="small quiet">Images are scaled to 32×32 in the browser before sending. Slots 0-11 are stored on the display and cycle in order.</p>
+  </div>
+</section>
+
+<section class="axis">
+  <span>Alarm and eco</span>
+  <div>
+    <div class="field">
+      <label for="alarm-time" class="small quiet">Alarm time</label>
+      <div class="row">
+        <input id="alarm-time" type="time" value="07:00">
+        <select id="alarm-days">
+          <option value="">One time</option>
+          <option value="mon-fri">Weekdays</option>
+          <option value="mon-sun">Every day</option>
+        </select>
+        <input id="alarm-dur" type="number" value="10" min="1" max="900" aria-label="Ring seconds">
+        <button id="alarm-set">Set alarm</button>
+        <button id="alarm-off">Disable alarm</button>
+      </div>
+      <p id="alarm-result" class="small quiet" aria-live="polite"></p>
+    </div>
+    <div class="field">
+      <label for="eco-start" class="small quiet">Eco dim hours</label>
+      <div class="row">
+        <input id="eco-start" type="time" value="23:00">
+        <input id="eco-end" type="time" value="07:00" aria-label="Eco end time">
+        <input id="eco-level" type="number" value="10" min="0" max="255" aria-label="Eco brightness">
+        <button id="eco-set">Set eco</button>
+        <button id="eco-off">Disable eco</button>
+      </div>
+      <p id="eco-result" class="small quiet" aria-live="polite"></p>
+    </div>
   </div>
 </section>
 
@@ -164,8 +259,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const TONE = { cyan: [0,224,255], white: [232,244,255], green: [0,255,136], gold: [255,210,63], red: [255,80,90], pink: [255,107,157] };
-let lastPreviewTs = 0, lastSnakeKey = '', lastMetaKey = '';
-const COLOR_OPTS = ["cyan","white","green","gold","red","pink"];
+let lastPreviewTs = 0, lastMetaKey = '', lastSlotsKey = '';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 async function post(path, body) {
   const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
@@ -203,6 +298,28 @@ function render(data) {
     lastMetaKey = metaKey;
     $("preview-meta").textContent = st.ts ? (st.kind + ", " + (st.label || "") + ", " + ago(st.ts)) : "No frame yet.";
   }
+  const nf = data.notify || {};
+  const hist = nf.history || [];
+  const qlen = (nf.queue || []).length;
+  $("notify-state").textContent = nf.current
+    ? ("Showing \"" + nf.current + "\", " + nf.remaining_s + "s left, " + qlen + " queued.")
+    : (qlen ? (qlen + " queued.") : "Queue empty.");
+  $("notify-history").innerHTML = hist.slice(0, 6).map(h => '<div>' + esc(h.text) + ' <span class="quiet">priority ' + esc(h.priority) + (h.shown ? ', sent ' + ago(h.shown) : ', waiting') + '</span></div>').join("");
+  const slots = data.slots || {};
+  const slotsKey = JSON.stringify(slots);
+  if (slotsKey !== lastSlotsKey) {
+    lastSlotsKey = slotsKey;
+    let filledCount = 0;
+    $("slots").innerHTML = Array.from({length: 12}, (_, i) => {
+      const s = slots[String(i)] || {};
+      const filled = s.state === "filled";
+      if (filled) filledCount += 1;
+      const thumb = s.thumb ? ('<img class="thumb" src="data:image/png;base64,' + s.thumb + '" alt="Slot ' + i + ' thumbnail">') : '<span class="thumb" aria-hidden="true"></span>';
+      const label = filled ? (s.filename || "filled") : (s.known ? "empty" : "unknown");
+      return '<div class="slot">' + thumb + '<span class="small">Slot ' + i + '</span><span class="small quiet">' + esc(String(label).slice(0, 16)) + '</span>' + (filled ? '<button data-clear="' + i + '">Clear</button>' : '') + '</div>';
+    }).join("");
+    $("slots-meta").textContent = filledCount + " of 12 slots have stored images.";
+  }
   if (typeof data.brightness === "number" && document.activeElement !== $("bright")) {
     $("bright").value = data.brightness;
     $("bright-val").textContent = data.brightness;
@@ -231,6 +348,9 @@ function render(data) {
     $("noc-line").textContent = "Desk NOC is not answering.";
     $("noc-line").className = "small fault";
   }
+  const auto = (data.noc && data.noc.automation) || {};
+  if (document.activeElement !== $("auto-bright")) $("auto-bright").checked = auto.auto_brightness !== false;
+  if (document.activeElement !== $("auto-music")) $("auto-music").checked = auto.music !== false;
   const g = data.snake;
   $("snake-line").textContent = g ? (g.alive ? ("Score " + g.score + ", length " + g.length + ", head " + g.head[0] + "," + g.head[1] + ", food " + g.food[0] + "," + g.food[1]) : ("Game over. Score " + g.score + ". Press New to play again.")) : "No game running.";
   $("snake-line").className = "small " + (g && !g.alive ? "fault" : "");
@@ -267,13 +387,127 @@ $("notify-form").addEventListener("submit", async ev => {
 
 $("bright").addEventListener("input", () => { $("bright-val").textContent = $("bright").value; });
 $("bright").addEventListener("change", async () => {
-  try { await post("/brightness", { value: Number($("bright").value) }); } catch (e) { setResult($("notify-result"), e.message, true); }
+  try { await post("/brightness", { value: Number($("bright").value), source: "config" }); } catch (e) { setResult($("notify-result"), e.message, true); }
   poll();
 });
 $("show-clock").onclick = () => post("/clock", {}).then(poll);
 $("clear").onclick = () => post("/clear", {}).then(poll);
 $("power-off").onclick = () => post("/power", { on: false }).then(poll);
 $("power-on").onclick = () => post("/power", { on: true }).then(poll);
+
+$("selfie").onclick = async () => {
+  const btn = $("selfie");
+  btn.disabled = true; btn.textContent = "Capturing";
+  setResult($("selfie-result"), "Capturing and pixelizing...", false);
+  try {
+    const res = await post("/remote/selfie", {});
+    setResult($("selfie-result"), "Saved " + res.filename + ", held " + res.hold_seconds + "s.", false);
+  } catch (e) { setResult($("selfie-result"), e.message, true); }
+  finally { btn.disabled = false; btn.textContent = "Take pixel selfie"; poll(); }
+};
+
+$("auto-bright").onchange = async () => {
+  try { await post("/remote/noc", { action: "automation", auto_brightness: $("auto-bright").checked, music: $("auto-music").checked }); }
+  catch (e) { setResult($("notify-result"), e.message, true); }
+  poll();
+};
+$("auto-music").onchange = async () => {
+  try { await post("/remote/noc", { action: "automation", auto_brightness: $("auto-bright").checked, music: $("auto-music").checked }); }
+  catch (e) { setResult($("notify-result"), e.message, true); }
+  poll();
+};
+
+$("slots").addEventListener("click", async ev => {
+  const b = ev.target.closest("button[data-clear]");
+  if (!b) return;
+  b.disabled = true;
+  try { await post("/slots/clear", { slots: [Number(b.dataset.clear)] }); setResult($("upload-result"), "Cleared slot " + b.dataset.clear + ".", false); }
+  catch (e) { setResult($("upload-result"), e.message, true); }
+  poll();
+});
+
+async function imagePayload(file) {
+  if (file.size > 12 * 1024 * 1024) throw new Error("Image is larger than 12 MB.");
+  const dataUrl = await new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error("Could not read the file."));
+    fr.readAsDataURL(file);
+  });
+  const raw = String(dataUrl).split(",")[1];
+  if (file.type === "image/gif") return raw;
+  const img = await new Promise((resolve, reject) => {
+    const i = new Image();
+    i.onload = () => resolve(i);
+    i.onerror = () => reject(new Error("Could not decode the image."));
+    i.src = dataUrl;
+  });
+  const c = document.createElement("canvas");
+  c.width = 32; c.height = 32;
+  const g = c.getContext("2d");
+  g.fillStyle = "black";
+  g.fillRect(0, 0, 32, 32);
+  const side = Math.min(img.width, img.height);
+  g.imageSmoothingEnabled = true;
+  g.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 32, 32);
+  return c.toDataURL("image/png").split(",")[1];
+}
+
+$("upload").onclick = async () => {
+  const file = $("file").files && $("file").files[0];
+  if (!file) { setResult($("upload-result"), "Choose an image first.", true); return; }
+  const btn = $("upload");
+  btn.disabled = true; btn.textContent = "Uploading";
+  setResult($("upload-result"), "Sending to the display...", false);
+  try {
+    const data = await imagePayload(file);
+    const slotMode = $("target").value === "slot";
+    const payload = {
+      data, filename: file.name || "remote.png", source: "remote",
+      resize_mode: "fit", colors: 256, palletize: false,
+      background_color: "0,0,0", display_time: Number($("dwell").value) || 5
+    };
+    if (slotMode) payload.slot = Number($("slot").value);
+    const res = await post("/image", payload);
+    setResult($("upload-result"), slotMode ? ("Saved to slot " + res.slot + ".") : "Shown on the display.", false);
+  } catch (e) { setResult($("upload-result"), e.message, true); }
+  finally { btn.disabled = false; btn.textContent = "Upload image"; poll(); }
+};
+
+function timeParts(value) {
+  const parts = String(value || "07:00").split(":");
+  return { hour: Number(parts[0]) || 0, minute: Number(parts[1]) || 0 };
+}
+
+$("alarm-set").onclick = async () => {
+  const t = timeParts($("alarm-time").value);
+  const payload = { hour: t.hour, minute: t.minute, ring_duration: Number($("alarm-dur").value) || 10, source: "config" };
+  if ($("alarm-days").value) payload.weekdays = $("alarm-days").value;
+  try { await post("/alarm", payload); setResult($("alarm-result"), "Alarm set at " + $("alarm-time").value + " (" + ($("alarm-days").value || "once") + ").", false); }
+  catch (e) { setResult($("alarm-result"), e.message, true); }
+  poll();
+};
+$("alarm-off").onclick = async () => {
+  const t = timeParts($("alarm-time").value);
+  const payload = { hour: t.hour, minute: t.minute, disable: true, source: "config" };
+  if ($("alarm-days").value) payload.weekdays = $("alarm-days").value;
+  try { await post("/alarm", payload); setResult($("alarm-result"), "Alarm disabled for slot 0.", false); }
+  catch (e) { setResult($("alarm-result"), e.message, true); }
+};
+$("eco-set").onclick = async () => {
+  const s = timeParts($("eco-start").value), e = timeParts($("eco-end").value);
+  try {
+    await post("/eco", { enabled: true, start_hour: s.hour, start_minute: s.minute, end_hour: e.hour, end_minute: e.minute, eco_brightness: Number($("eco-level").value) || 0, source: "config" });
+    setResult($("eco-result"), "Eco dimming enabled.", false);
+  } catch (err) { setResult($("eco-result"), err.message, true); }
+};
+$("eco-off").onclick = async () => {
+  const s = timeParts($("eco-start").value), e = timeParts($("eco-end").value);
+  try {
+    await post("/eco", { enabled: false, start_hour: s.hour, start_minute: s.minute, end_hour: e.hour, end_minute: e.minute, eco_brightness: Number($("eco-level").value) || 0, source: "config" });
+    setResult($("eco-result"), "Eco dimming disabled.", false);
+  } catch (err) { setResult($("eco-result"), err.message, true); }
+};
 
 document.querySelectorAll("[data-pet]").forEach(b => b.onclick = async () => {
   const payload = { action: b.dataset.pet };
@@ -301,6 +535,9 @@ $("theme").onclick = () => {
 
 const q = new URLSearchParams(location.search);
 if (q.get("theme")) document.documentElement.dataset.theme = q.get("theme");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
 poll();
 setInterval(poll, 2000);
 </script>

@@ -42,6 +42,19 @@ already-alerted events in `~/pixelnoc/alerted.json` so restarts don't double-ale
 Disable with `PIXELNOC_ALERT_DISABLE=1`; tune `PIXELNOC_ALERT_MINUTES`,
 `PIXELNOC_ALERT_PRIORITY`, `PIXELNOC_ALERT_SECONDS`.
 
+## Important mail alert
+
+Polls the configured Gmail query every 60s; the first poll baselines the latest message
+ID in `~/pixelnoc/email_seen.json`. When a new unread message matches the query and the
+count is above zero, it sends a priority-7 `mail` notification (`Mail: sender: subject`).
+Disable with `PIXELNOC_EMAIL_ALERT=0`; tune `PIXELNOC_EMAIL_ALERT_POLL` (default 60).
+
+## Runtime automation toggles
+
+`POST /automation` (`{"auto_brightness":false,"music":true}`) on the control API lets the
+remote UI pause/resume the presence auto-brightness and music-to-mic-sync automations
+without restarting the daemon. Status exposes `automation` and the effective flags.
+
 ## GitHub notifications
 
 Polls GitHub unread notifications every `PIXELNOC_GITHUB_POLL` seconds (default 60).
@@ -83,6 +96,7 @@ busy/errored. Env: `PIXELNOC_AUTO_BRIGHTNESS`, `PIXELNOC_DARK_LUMA`, `PIXELNOC_D
 | `PIXELNOC_GITHUB_POLL` / `PIXELNOC_GITHUB_ENABLE` | `60` / on | notification poll seconds / off switch |
 | `PIXELNOC_MUSIC_ENABLE` | on | replace dashboard with mic sync while audio plays |
 | `PIXELNOC_AUTO_BRIGHTNESS` | on | camera-driven dim/wake brightness |
+| `PIXELNOC_EMAIL_ALERT` / `PIXELNOC_EMAIL_ALERT_POLL` | on / `60` | new important-unread notification |
 | `PIXELNOC_CAMERA` | `/dev/video0` | UVC camera for the Room page |
 | `PIXELNOC_PAGE_SECONDS` | `5` | seconds per page |
 | `PIXELNOC_REFRESH_SECONDS` | `50` | dashboard refresh interval |

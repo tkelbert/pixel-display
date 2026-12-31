@@ -53,6 +53,10 @@ GITHUB_ENABLE = os.environ.get("PIXELNOC_GITHUB_ENABLE", "1").strip().lower() no
 GITHUB_POLL_SECONDS = float(os.environ.get("PIXELNOC_GITHUB_POLL", "60"))
 GITHUB_STATE = Path(os.environ.get("PIXELNOC_GITHUB_STATE", os.path.expanduser("~/pixelnoc/github_seen.json")))
 
+EMAIL_ALERT_ENABLE = os.environ.get("PIXELNOC_EMAIL_ALERT", "1").strip().lower() not in ("0", "false", "no", "off", "")
+EMAIL_ALERT_POLL = float(os.environ.get("PIXELNOC_EMAIL_ALERT_POLL", "60"))
+EMAIL_STATE = Path(os.environ.get("PIXELNOC_EMAIL_STATE", os.path.expanduser("~/pixelnoc/email_seen.json")))
+
 
 class NocDaemon:
     def __init__(self) -> None:
@@ -91,6 +95,13 @@ class NocDaemon:
         self.github_last: dict[str, Any] | None = None
         self.last_github_alert: dict[str, Any] | None = None
         self.github_seen, self._github_has_state = self._load_github_seen()
+        self._next_email_poll = 0.0
+        self.email_alert_enabled = EMAIL_ALERT_ENABLE
+        self.email_seen, self._email_has_state = self._load_email_seen()
+        self.last_email_alert: dict[str, Any] | None = None
+        self.email_alert_last: dict[str, Any] | None = None
+        self.auto_brightness_enabled = AUTO_BRIGHTNESS
+        self.music_enabled = MUSIC_ENABLE
 
     # -- pixelbridge http (blocking helpers) -----------------------------
     @staticmethod
@@ -286,11 +297,85 @@ class NocDaemon:
                     log.info("github notification: %s", payload["text"])
         await asyncio.to_thread(self._save_github_seen)
 
+    # -- important mail trigger ---------------------------------------------
+    def _load_email_seen(self) -> tuple[dict[str, Any], bool]:
+        try:
+            data = json.loads(EMAIL_STATE.read_text())
+            if isinstance(data, dict):
+                return dict(data), True
+        except Exception:
+            pass
+        return {}, False
+
+    def _save_email_seen(self) -> None:
+        try:
+            EMAIL_STATE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = EMAIL_STATE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.email_seen))
+            os.replace(tmp, EMAIL_STATE)
+        except Exception as exc:
+            log.warning("could not save email state: %s", exc)
+
+    async def _email_tick(self, now: float) -> None:
+        if not self.email_alert_enabled or now < self._next_email_poll:
+            return
+        self._next_email_poll = now + EMAIL_ALERT_POLL
+        res = await asyncio.to_thread(self.collector.email)
+        self.email_alert_last = {"ok": bool(res.get("ok")), "unread": res.get("unread"),
+                                 "error": res.get("error"), "fetched": now}
+        if not res.get("ok"):
+            return
+        latest_id = str(res.get("latest_id") or "")
+        if not latest_id:
+            return
+        if not self._email_has_state:
+            self.email_seen = {"latest_id": latest_id, "ts": now}
+            self._email_has_state = True
+            await asyncio.to_thread(self._save_email_seen)
+            return
+        if latest_id == str(self.email_seen.get("latest_id") or ""):
+            return
+        self.email_seen = {"latest_id": latest_id, "ts": now}
+        await asyncio.to_thread(self._save_email_seen)
+        if int(res.get("unread") or 0) <= 0:
+            return
+        meta = await asyncio.to_thread(self._meta)
+        if not (meta and meta.get("connected")) or self.music_active:
+            return
+        frm = str(res.get("from") or "").strip() or "unknown sender"
+        subj = str(res.get("subject") or "").strip()
+        text = f"Mail: {frm}" + (f": {subj}" if subj else "")
+        payload = {"text": text[:120], "icon": "mail", "priority": 7,
+                   "duration": 10, "source": "notify"}
+        if await asyncio.to_thread(self._post_notify, payload):
+            self.last_email_alert = {"text": payload["text"], "from": frm, "subject": subj, "sent": now}
+            log.info("email alert: %s", payload["text"])
+
+    # -- runtime automation toggles ----------------------------------------
+    def automation_status(self) -> dict[str, bool]:
+        return {"auto_brightness": bool(self.auto_brightness_enabled),
+                "music": bool(self.music_enabled)}
+
+    def set_automation(self, body: dict[str, Any]) -> dict[str, Any]:
+        if "auto_brightness" in body:
+            self.auto_brightness_enabled = bool(body["auto_brightness"])
+        if "music" in body:
+            self.music_enabled = bool(body["music"])
+        return {"automation": self.automation_status()}
+
     # -- music -> native mic sync scene ------------------------------------
     async def _music_tick(self, now: float) -> None:
-        if not MUSIC_ENABLE or now < self._next_music_poll:
+        if now < self._next_music_poll:
             return
         self._next_music_poll = now + MUSIC_POLL_SECONDS
+        if not self.music_enabled:
+            if self.music_active:
+                await asyncio.to_thread(self._bridge_post_ok, "/hold", {"clear": True, "source": "pixelnoc"})
+                await asyncio.to_thread(self._bridge_post_ok, "/music", {"action": "stop", "source": "pixelnoc"})
+                self.music_active = False
+                self.next_refresh = 0.0
+                log.info("music automation disabled: restoring dashboard")
+            return
         info = await asyncio.to_thread(self.collector.music)
         self.music_info = {"playing": bool(info.get("playing")), "app": info.get("app") or "",
                            "title": info.get("title") or "", "error": info.get("error")}
@@ -330,7 +415,7 @@ class NocDaemon:
 
     # -- presence-aware auto brightness ------------------------------------
     async def _brightness_tick(self, now: float) -> None:
-        if not AUTO_BRIGHTNESS or self.music_active or now < self._next_sensor_poll:
+        if not self.auto_brightness_enabled or self.music_active or now < self._next_sensor_poll:
             return
         self._next_sensor_poll = now + SENSOR_POLL_SECONDS
         sens = await asyncio.to_thread(self.collector.sensors)
@@ -383,6 +468,7 @@ class NocDaemon:
             self._next_alert_check = now + 15.0
             await self._check_alerts(now)
         await self._github_tick(now)
+        await self._email_tick(now)
         await self._music_tick(now)
         await self._brightness_tick(now)
         if self.music_active:
@@ -495,8 +581,9 @@ class NocDaemon:
                 "alerted_count": len(self.alerted),
                 "last": self.last_alert,
             },
+            "automation": self.automation_status(),
             "brightness_automation": {
-                "enabled": AUTO_BRIGHTNESS,
+                "enabled": self.auto_brightness_enabled,
                 "mode": self.brightness_mode,
                 "bright_level": BRIGHT_LEVEL,
                 "dim_level": DIM_LEVEL,
@@ -506,7 +593,7 @@ class NocDaemon:
                 "last": self.last_brightness_change,
             },
             "music": {
-                "enabled": MUSIC_ENABLE,
+                "enabled": self.music_enabled,
                 "active": self.music_active,
                 "playing": bool((self.music_info or {}).get("playing")),
                 "app": (self.music_info or {}).get("app"),
@@ -520,6 +607,12 @@ class NocDaemon:
                 "last": self.github_last,
                 "last_alert": self.last_github_alert,
                 "seen": len(self.github_seen),
+            },
+            "email_alert": {
+                "enabled": self.email_alert_enabled,
+                "last": self.email_alert_last,
+                "last_alert": self.last_email_alert,
+                "seen": self.email_seen,
             },
         }
 

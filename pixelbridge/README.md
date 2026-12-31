@@ -120,6 +120,15 @@ $PB snake state
 $PB snake stop
 ```
 
+Remote UI (`/remote`) is a PWA served with `/manifest.webmanifest`, `/sw.js` and
+`/static/icons/*`: it includes live preview, notification form + history, slot gallery
+(thumbnails, upload + scale-to-32×32 in the browser, clear), alarm/eco editors,
+auto-brightness/music toggles, selfie button and snake D-pad. Slot metadata and thumbnails
+persist in `~/pixelbridge/.state/slots.json`. `POST /remote/selfie` runs
+`~/pixelcam/pixelcam --once --face --no-push`, saves a copy in `~/Pictures/pixelcam/` and
+pushes it with a hold. `contrib/pixelagent` is the CLI agents/hooks use to send
+`waiting`/`done`/`error`/`notify` messages (tries localhost, then the tailscale URL).
+
 HTTP additions: `POST /notify` (`text`, `duration`, `priority` 1-10, `color`, `icon`),
 `POST /notify/clear`, `POST /hold` (`{"seconds":N}` or `{"clear":true}` — hold the display
 away from pet/NOC without drawing), `POST /alarm`, `POST /eco`, `POST /music`, `POST /graffiti`,

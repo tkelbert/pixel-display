@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -36,10 +37,15 @@ from .util import DEFAULT_HOST, DEFAULT_MAC, DEFAULT_PORT, parse_color, resolve_
 
 log = logging.getLogger("pixelbridge")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATE_DIR = Path(os.environ.get("PIXELBRIDGE_STATE_DIR", str(Path(__file__).resolve().parent.parent / ".state")))
+SLOTS_FILE = STATE_DIR / "slots.json"
 PET_URL = os.environ.get("PIXELPET_URL", "http://127.0.0.1:8791").rstrip("/")
 NOC_URL = os.environ.get("PIXELNOC_URL", "http://127.0.0.1:8792").rstrip("/")
 NOTIFY_SPEED = int(os.environ.get("PIXELBRIDGE_NOTIFY_SPEED", "70"))
 NOTIFY_DEFAULT_COLOR = os.environ.get("PIXELBRIDGE_NOTIFY_COLOR", "#00e0ff")
+SELFIE_CMD = os.environ.get("PIXELBRIDGE_SELFIE_CMD", str(Path.home() / "pixelcam" / "pixelcam"))
+SELFIE_HOLD = int(os.environ.get("PIXELBRIDGE_SELFIE_HOLD", "180"))
+NOTIFY_HISTORY_MAX = 20
 
 TEXT_MODE_ALIASES = {
     "fixed": "replace",
@@ -75,11 +81,32 @@ class Bridge:
         self.notify_until: float = 0.0
         self.notify_seq: int = 0
         self.notify_event: asyncio.Event | None = None
+        self.notify_history: list[dict[str, Any]] = []
         # slot uploads we know about (the BLE client's own memory is per-connection)
-        self.slots: dict[int, dict[str, Any]] = {}
+        self.slots: dict[int, dict[str, Any]] = self._load_slots()
         # snake game
         self.snake: SnakeGame | None = None
         self.snake_last_activity: float = 0.0
+
+    # -- persistent slot metadata + thumbnails -----------------------------
+    @staticmethod
+    def _load_slots() -> dict[int, dict[str, Any]]:
+        try:
+            data = json.loads(SLOTS_FILE.read_text())
+            if isinstance(data, dict):
+                return {int(k): v for k, v in data.items() if isinstance(v, dict)}
+        except Exception:
+            pass
+        return {}
+
+    def save_slots(self) -> None:
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = SLOTS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps({str(k): v for k, v in sorted(self.slots.items())}))
+            os.replace(tmp, SLOTS_FILE)
+        except Exception as exc:
+            log.warning("could not save slots: %s", exc)
 
     def bump_external(self, hold_seconds: float = 0.0) -> None:
         now = time.time()
@@ -254,6 +281,19 @@ def _decode_bytes(body: dict[str, Any], *, path_key: str = "path",
     raise ValueError(f"provide either '{path_key}' (path on the bridge host) or base64 '{data_key}'")
 
 
+def _image_thumb_b64(raw: bytes) -> str | None:
+    try:
+        from PIL import Image as PILImage
+        im = PILImage.open(io.BytesIO(raw))
+        im.seek(0)
+        im = im.convert("RGB").resize((32, 32), PILImage.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
 def json_endpoint(fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]):
     async def handler(request: Request) -> JSONResponse:
         try:
@@ -271,8 +311,8 @@ def json_endpoint(fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]):
                 now_ts = time.time()
                 if src == "pixelnoc":
                     bridge.last_noc_ts = now_ts
-                elif src in ("pixelpet", "notify", "snake"):
-                    pass  # hub/game manage their own hold in ep_notify / snake endpoints
+                elif src in ("pixelpet", "notify", "snake", "config"):
+                    pass  # hub/game manage their own hold; settings changes don't pin the screen
                 else:
                     bridge.last_external_ts = now_ts
                     try:
@@ -493,11 +533,16 @@ async def ep_image(body: dict[str, Any]) -> dict[str, Any]:
         except OSError:
             pass
     if slot is not None:
-        bridge.slots[slot] = {
+        thumb = _image_thumb_b64(raw)
+        entry = {
             "state": "filled", "filename": filename, "kind": "gif" if is_gif else "image",
             "source": body.get("source") or "manual", "ts": time.time(),
             "display_time": display_time,
         }
+        if thumb:
+            entry["thumb"] = thumb
+        bridge.slots[slot] = entry
+        bridge.save_slots()
     return {"kind": "gif" if is_gif else "image", "bytes": len(raw), "filename": filename,
             "slot": slot, "display_time": display_time}
 
@@ -569,6 +614,11 @@ async def _notify_worker() -> None:
                       key=lambda i: (bridge.notify_queue[i]["priority"], -bridge.notify_queue[i]["seq"]))
             item = bridge.notify_queue.pop(idx)
             bridge.notify_current = item
+            item["shown"] = time.time()
+            for h in reversed(bridge.notify_history):
+                if h.get("text") == item.get("text") and h.get("shown") is None:
+                    h["shown"] = item["shown"]
+                    break
             _notify_event().clear()
             dur = float(item["duration"])
             start = time.time()
@@ -628,8 +678,13 @@ async def ep_notify(body: dict[str, Any]) -> dict[str, Any]:
                     "queue_len": len(bridge.notify_queue)}
     bridge.notify_seq += 1
     item = {"text": text, "duration": duration, "priority": priority, "color": color,
-            "icon": icon, "enqueued": now, "seq": bridge.notify_seq}
+            "icon": icon, "enqueued": now, "seq": bridge.notify_seq, "shown": None}
     bridge.notify_queue.append(item)
+    bridge.notify_history.append({
+        "text": text, "priority": priority, "duration": duration, "icon": icon,
+        "queued": now, "shown": None,
+    })
+    del bridge.notify_history[:-NOTIFY_HISTORY_MAX]
     if bridge.notify_current is not None and priority > int(bridge.notify_current.get("priority", 5)):
         bridge.notify_until = now  # preempt lower-priority message
     _notify_event().set()
@@ -839,6 +894,7 @@ async def ep_slots_clear(body: dict[str, Any]) -> dict[str, Any]:
     await bridge.run(lambda c: c.materials.clear(slots))
     for s in slots:
         bridge.slots.pop(s, None)
+    bridge.save_slots()
     return {"cleared": slots}
 
 
@@ -923,6 +979,7 @@ async def ep_remote_status(body: dict[str, Any]) -> dict[str, Any]:
             "current": bridge.notify_current["text"] if bridge.notify_current else None,
             "remaining_s": round(max(0.0, bridge.notify_until - now), 1) if bridge.notify_current else 0,
             "queue": [i["text"] for i in bridge.notify_queue],
+            "history": list(reversed(bridge.notify_history)),
         },
         "preview": preview.state(),
         "slots": {str(k): v for k, v in sorted(bridge.slots.items())},
@@ -952,9 +1009,45 @@ async def ep_remote_pet(body: dict[str, Any]) -> dict[str, Any]:
 
 async def ep_remote_noc(body: dict[str, Any]) -> dict[str, Any]:
     action = str(body.get("action", "")).strip().lower()
+    if action == "automation":
+        payload = {k: body[k] for k in ("auto_brightness", "music") if k in body}
+        return await asyncio.to_thread(_local_json, NOC_URL + "/automation", payload, 8.0)
     if action not in ("pause", "resume", "refresh", "clear"):
-        raise ValueError("action must be pause, resume, refresh or clear")
+        raise ValueError("action must be pause, resume, refresh, clear or automation")
     return await asyncio.to_thread(_local_json, NOC_URL + "/" + action, {}, 8.0)
+
+
+async def ep_selfie(body: dict[str, Any]) -> dict[str, Any]:
+    """Take a face-centred camera frame, pixelize it with pixelcam, push it and save a copy."""
+    from PIL import Image as PILImage
+    tmp_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".tmp"))
+    os.makedirs(tmp_root, exist_ok=True)
+    tmp_dir = tempfile.mkdtemp(prefix="selfie-", dir=tmp_root)
+    try:
+        cmd = [SELFIE_CMD, "--once", "--face", "--no-push", "--preview-dir", tmp_dir]
+        res = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True, timeout=30)
+        png_path = os.path.join(tmp_dir, "last.png")
+        if res.returncode != 0 or not os.path.isfile(png_path):
+            lines = ((res.stderr or "") + "\n" + (res.stdout or "")).strip().splitlines()
+            raise ValueError("camera capture failed: " + (lines[-1] if lines else f"rc={res.returncode}"))
+        with open(png_path, "rb") as fh:
+            raw = fh.read()
+        photos = Path.home() / "Pictures" / "pixelcam"
+        photos.mkdir(parents=True, exist_ok=True)
+        ts = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        saved = photos / f"selfie_{ts}.png"
+        saved.write_bytes(raw)
+        hold = _req_int(body, "hold", SELFIE_HOLD, lo=1, hi=3600)
+        await bridge.run(lambda c: c.image.show_image_file(
+            str(saved), resize_mode=ResizeMode.FIT, palletize=False,
+            background_color=(0, 0, 0), png=True, slot=None, display_time=5, colors=256))
+        now = time.time()
+        bridge.last_external_ts = now
+        bridge.external_hold_until = max(bridge.external_hold_until, now + hold)
+        preview.set_image(PILImage.open(io.BytesIO(raw)), "selfie", "image", saved.name)
+        return {"file": str(saved), "filename": saved.name, "hold_seconds": hold}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 async def root_redirect(request: Request) -> Response:
@@ -971,6 +1064,21 @@ async def remote_page(request: Request) -> Response:
 async def preview_png(request: Request) -> Response:
     return Response(preview.get_png(256), media_type="image/png",
                     headers={"Cache-Control": "no-store"})
+
+
+async def manifest_file(request: Request) -> Response:
+    path = STATIC_DIR / "manifest.webmanifest"
+    if not path.is_file():
+        return Response(status_code=404)
+    return Response(path.read_bytes(), media_type="application/manifest+json")
+
+
+async def sw_file(request: Request) -> Response:
+    path = STATIC_DIR / "sw.js"
+    if not path.is_file():
+        return Response(status_code=404)
+    return Response(path.read_bytes(), media_type="application/javascript",
+                    headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"})
 
 
 ENDPOINTS: dict[str, tuple[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]], str]] = {
@@ -1008,6 +1116,7 @@ ENDPOINTS: dict[str, tuple[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     "/remote/status": (ep_remote_status, "GET"),
     "/remote/pet": (ep_remote_pet, "POST"),
     "/remote/noc": (ep_remote_noc, "POST"),
+    "/remote/selfie": (ep_selfie, "POST"),
 }
 
 
@@ -1030,6 +1139,8 @@ def create_app() -> Starlette:
     routes.append(Route("/", root_redirect, methods=["GET"]))
     routes.append(Route("/remote", remote_page, methods=["GET"]))
     routes.append(Route("/preview.png", preview_png, methods=["GET"]))
+    routes.append(Route("/manifest.webmanifest", manifest_file, methods=["GET"]))
+    routes.append(Route("/sw.js", sw_file, methods=["GET"]))
     if STATIC_DIR.is_dir():
         routes.append(Mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static"))
     return Starlette(routes=routes, lifespan=lifespan)

@@ -31,7 +31,7 @@ class Collector:
         self.llm_ttl = llm_ttl
         self._llm: dict[str, Any] | None = None
         self._llm_ts = 0.0
-        self.email_ttl = email_ttl
+        self.email_ttl = min(email_ttl, 60.0) if email_ttl else 60.0
         self._email: dict[str, Any] | None = None
         self._email_ts = 0.0
         self.calendar_ttl = calendar_ttl
@@ -222,7 +222,7 @@ class Collector:
         user = os.environ.get("PIXELNOC_GMAIL_USER", "").strip()
         password = os.environ.get("PIXELNOC_GMAIL_APP_PASSWORD", "").strip()
         out: dict[str, Any] = {"ok": False, "configured": bool(user and password), "unread": 0,
-                               "from": "", "subject": "", "error": None, "fetched": now}
+                               "from": "", "subject": "", "latest_id": "", "error": None, "fetched": now}
         if not out["configured"]:
             out["error"] = "not configured"
             self._email, self._email_ts = out, now
@@ -260,7 +260,7 @@ class Collector:
                 target = all_ids[-1] if all_ids else None
             if target is not None:
                 num = target.decode() if isinstance(target, bytes) else str(target)
-                typ, msg_data = conn.fetch(num, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+                typ, msg_data = conn.fetch(num, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID)])")
                 if typ == "OK" and msg_data:
                     raw = next((part[1] for part in msg_data if isinstance(part, tuple)), b"")
                     msg = email.message_from_bytes(raw, policy=policy.default)
@@ -269,6 +269,7 @@ class Collector:
                     frm = re.sub(r"\s*<[^>]*>", "", frm).strip().strip('"')
                     out["from"] = frm[:24]
                     out["subject"] = subj[:60]
+                    out["latest_id"] = str(msg.get("Message-ID") or msg.get("Message-Id") or num).strip()
             out["ok"] = True
         except Exception as exc:
             out["error"] = f"{type(exc).__name__}: {exc}"

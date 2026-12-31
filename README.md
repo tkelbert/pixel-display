@@ -34,6 +34,14 @@ examples/      sample generated art (orange cat astronaut)
   detection → native mic sync scene, camera-driven auto-dim/wake, animated weather page.
 - **Mouse-chasing Mochi** — `pixelpet chase 30` or the remote UI makes the cat run after the
   desktop mouse pointer for a bit.
+- **Phone companion (PWA)** — installable remote UI with live preview, notification form +
+  history, slot gallery with thumbnails/upload/clear, alarm/eco editors, automation toggles,
+  pixel selfie button.
+- **Agent hooks** — `pixelagent waiting|done|error|working "label"` sends agent notifications;
+  wired into Claude Code Stop/Notification hooks.
+- **Daily auto-art** — `pixelart-daily` builds a prompt from today's weather, next calendar
+  event and latest public GitHub push, generates with qwen-image (procedural fallback) and
+  stores it in gallery slot 11 via the laptop systemd timer at 08:30.
 
 ## How the pieces fit together
 

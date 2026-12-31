@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily pixel art for the pixel display
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/pixelart/pixelart-daily

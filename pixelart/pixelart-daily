@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""pixelart-daily — one automatic 32x32 artwork per day, pushed to a gallery slot.
+
+Prompt is built from the desktop pixelnoc status (weather, next calendar event) and the
+latest public GitHub push, then generated with the local qwen-image pixelart pipeline.
+If generation fails, a deterministic procedural pixel art image is pushed instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+PIXELART = Path(os.environ.get("PIXELART_BIN", str(HOME / "pixelart" / "pixelart")))
+STATE = Path(os.environ.get("PIXELART_DAILY_STATE", str(HOME / ".local/state/pixelart-daily/last")))
+REMOTE_URL = os.environ.get("PIXELBRIDGE_REMOTE_URL", "https://tom-ms-7d75.tail52a141.ts.net:8445").rstrip("/")
+THEMES = [
+    "a cozy orange cat at a desk with a tiny glowing pixel display",
+    "a neon city skyline at night with a little cat on a roof",
+    "a tiny robot tending a mossy forest garden",
+    "a retro spaceship cruising past colorful planets",
+    "a warm coffee cup beside a glowing arcade cabinet",
+    "a sunset over quiet hills with a small campfire",
+    "a submarine exploring a coral reef with glowing fish",
+    "a cozy bookstore with floating stars and a sleepy cat",
+]
+
+
+def fetch_status(timeout: float = 6.0) -> dict | None:
+    try:
+        with urllib.request.urlopen(REMOTE_URL + "/remote/status", timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except Exception:
+        return None
+
+
+def latest_commit() -> dict | None:
+    try:
+        res = subprocess.run(
+            ["gh", "api", "/users/tkelbert/events/public?per_page=30"],
+            capture_output=True, text=True, timeout=12,
+        )
+        if res.returncode != 0:
+            return None
+        for ev in json.loads(res.stdout or "[]"):
+            if ev.get("type") != "PushEvent":
+                continue
+            commits = (ev.get("payload") or {}).get("commits") or []
+            if not commits:
+                continue
+            msg = str(commits[-1].get("message") or "").splitlines()[0].strip()
+            repo = str((ev.get("repo") or {}).get("name") or "").split("/")[-1]
+            if msg:
+                return {"repo": repo, "message": msg[:60]}
+    except Exception:
+        pass
+    return None
+
+
+def build_prompt(status: dict | None, commit: dict | None, now: dt.datetime) -> str:
+    noc = (status or {}).get("noc") or {}
+    weather = noc.get("weather") or {}
+    cal = noc.get("calendar") or {}
+    ev = cal.get("event") or {}
+    parts: list[str] = []
+    cond = str(weather.get("cond") or "").strip()
+    temp = weather.get("temp_f")
+    if cond and temp is not None:
+        parts.append(f"{cond.lower()} weather at {temp}°F")
+    elif temp is not None:
+        parts.append(f"a {temp}°F day")
+    summary = str(ev.get("summary") or "").strip()
+    start_ts = ev.get("start_ts")
+    if summary and (start_ts is None or float(start_ts) <= now.timestamp() + 2 * 86400):
+        parts.append(f"a small visual hint of '{summary[:40]}'")
+    if commit and commit.get("message"):
+        parts.append(f"a tiny coding desk inspired by {commit.get('repo') or 'a project'}")
+    if not parts:
+        parts.append(THEMES[now.toordinal() % len(THEMES)])
+    elif len(parts) == 1:
+        parts.append(THEMES[now.toordinal() % len(THEMES)])
+    return "Pixel art scene: " + ", ".join(parts) + ", cute, vivid, centered subject, no text"
+
+
+def make_fallback_png(prompt: str, now: dt.datetime, out_path: Path) -> None:
+    from PIL import Image, ImageDraw
+    seed = int(hashlib.sha256((now.strftime("%Y-%m-%d") + prompt).encode()).hexdigest()[:8], 16)
+    rng = random.Random(seed)
+    size = 512
+    im = Image.new("RGB", (size, size))
+    d = ImageDraw.Draw(im)
+    top = (rng.randint(10, 60), rng.randint(20, 80), rng.randint(80, 160))
+    bottom = (rng.randint(150, 230), rng.randint(90, 160), rng.randint(80, 160))
+    for y in range(size):
+        t = y / (size - 1)
+        col = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+        d.line([(0, y), (size, y)], fill=col)
+    cx, cy = rng.randint(90, 420), rng.randint(60, 200)
+    r = rng.randint(30, 60)
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, rng.randint(190, 240), rng.randint(90, 170)))
+    d.rectangle([0, 350, size, size], fill=(rng.randint(20, 60), rng.randint(50, 100), rng.randint(40, 90)))
+    palette = [(255, 159, 67), (0, 220, 255), (255, 107, 157), (90, 200, 120), (232, 244, 255)]
+    for _ in range(18):
+        x, y = rng.randint(0, 440), rng.randint(280, 460)
+        s = rng.choice([32, 48, 64])
+        d.rectangle([x, y, x + s, y + s], fill=rng.choice(palette))
+    im.save(out_path)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="pixelart-daily", description="Generate and push a daily pixel artwork")
+    p.add_argument("--dry-run", action="store_true", help="print the prompt and exit")
+    p.add_argument("--force", action="store_true", help="ignore the already-generated-today marker")
+    p.add_argument("--slot", type=int, default=int(os.environ.get("PIXELART_DAILY_SLOT", "11")))
+    p.add_argument("--bridge-url", default=os.environ.get("PIXELART_BRIDGE_URL", REMOTE_URL))
+    p.add_argument("--no-push", action="store_true")
+    args = p.parse_args(argv)
+
+    now = dt.datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    if not args.force and not args.dry_run and STATE.is_file() and STATE.read_text().strip() == today:
+        print(f"[daily] already generated for {today}")
+        return 0
+
+    status = fetch_status()
+    commit = latest_commit()
+    prompt = build_prompt(status, commit, now)
+    print(f"[daily] prompt: {prompt}", flush=True)
+    if args.dry_run:
+        print("[daily] dry run, nothing generated")
+        return 0
+
+    name = f"daily-{now.strftime('%Y%m%d')}"
+    seed = int(hashlib.sha256((today + prompt).encode()).hexdigest()[:8], 16)
+    cmd = [str(PIXELART), prompt, "--name", name, "--slot", str(args.slot),
+           "--hold", "0", "--bridge-url", args.bridge_url, "--seed", str(seed)]
+    if args.no_push:
+        cmd.append("--no-push")
+    res = subprocess.run(cmd)
+    if res.returncode != 0:
+        print("[daily] qwen generation failed, using procedural fallback", file=sys.stderr, flush=True)
+        fallback_dir = Path(os.environ.get("PIXELART_DAILY_FALLBACK_DIR", str(Path(tempfile.gettempdir()) / "pixelart-daily")))
+        fallback_dir.mkdir(parents=True, exist_ok=True)
+        src = fallback_dir / f"{name}.png"
+        make_fallback_png(prompt, now, src)
+        cmd2 = [str(PIXELART), "--from-image", str(src), "--name", name + "-fallback",
+                "--slot", str(args.slot), "--hold", "0", "--bridge-url", args.bridge_url]
+        if args.no_push:
+            cmd2.append("--no-push")
+        res2 = subprocess.run(cmd2)
+        if res2.returncode != 0:
+            print("[daily] fallback failed too", file=sys.stderr)
+            return 1
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(today + "\n")
+    print(f"[daily] done for {today}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

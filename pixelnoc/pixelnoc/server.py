@@ -86,6 +86,10 @@ def ep_clear(body: dict[str, Any]) -> dict[str, Any]:
     return _get_daemon().clear_queue()
 
 
+def ep_automation(body: dict[str, Any]) -> dict[str, Any]:
+    return _get_daemon().set_automation(body)
+
+
 def create_app() -> Starlette:
     routes = [
         Route("/status", json_endpoint(ep_status), methods=["GET"]),
@@ -94,6 +98,7 @@ def create_app() -> Starlette:
         Route("/resume", json_endpoint(ep_resume), methods=["POST"]),
         Route("/refresh", json_endpoint(ep_refresh), methods=["POST"]),
         Route("/clear", json_endpoint(ep_clear), methods=["POST"]),
+        Route("/automation", json_endpoint(ep_automation), methods=["POST"]),
     ]
     return Starlette(routes=routes)
 

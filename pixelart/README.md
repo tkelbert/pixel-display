@@ -30,3 +30,16 @@ pixelart "a cute robot" --no-push                      # generate only, print ga
 
 Flags: `--seed`, `--size`, `--palette`, `--dither / --no-dither`, `--saturate`, `--contrast`,
 `--slot 0-11`, `--hold N`, `--brightness N`, `--name`, `--out-dir`, `--keep-source`.
+
+Set `PIXELART_BRIDGE_URL` (or `--bridge-url`) to push over pixelbridge HTTP instead of
+`pp-cli` (e.g. `https://tom-ms-7d75.tail52a141.ts.net:8445`); slot uploads skip the hold.
+
+## Daily auto-art
+
+`pixelart-daily` builds a prompt from the desktop NOC's live weather, next calendar event
+(if within 2 days) and the latest public GitHub push, generates it with qwen-image, and
+stores the 32×32 result in gallery slot 11 (`PIXELART_DAILY_SLOT`). If qwen-image fails,
+it falls back to a deterministic procedural pixel-art scene. A state file in
+`~/.local/state/pixelart-daily/last` avoids running twice a day (`--force` overrides,
+`--dry-run` prints the prompt). `pixelart-daily.service` + `.timer` run it at 08:30 with
+`Persistent=true`; install both into `~/.config/systemd/user/` and enable the timer.

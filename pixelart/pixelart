@@ -30,6 +30,7 @@ GALLERY = Path(os.environ.get("PIXELART_GALLERY", HOME / "Pictures/pixelart"))
 PP_CLI = os.environ.get("PP_CLI", str(HOME / ".local/bin/pp-cli"))
 PC_PEER = os.environ.get("PIXELART_PEER", "pp-desktop-ts")
 BRIDGE_BIN = os.environ.get("PIXELART_BRIDGE_BIN", "/home/theeverjew/pixelbridge/.venv/bin/pixelbridge")
+BRIDGE_URL = os.environ.get("PIXELART_BRIDGE_URL", "").rstrip("/")
 
 PROMPT_SUFFIX = (
     ". Pixel art icon, 32x32 pixel art style, bold simple shapes, vivid saturated colors, "
@@ -74,8 +75,44 @@ def pixelize(src: Path, palette: int, dither: bool, saturate: float, contrast: f
     return im
 
 
+def _bridge_post(path: str, payload: dict[str, Any], timeout: float = 180.0) -> dict[str, Any]:
+    import urllib.request
+    req = urllib.request.Request(
+        BRIDGE_URL + path, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        out = json.loads(resp.read().decode())
+    if not out.get("ok", False):
+        raise RuntimeError(out.get("error", "request failed"))
+    return out
+
+
 def push_to_display(png: Path, hold: int, slot: int | None, brightness: int | None) -> bool:
     data = base64.b64encode(png.read_bytes()).decode()
+    if BRIDGE_URL:
+        payload: dict[str, Any] = {
+            "data": data, "filename": png.name, "source": "pixelart",
+            "resize_mode": "fit", "colors": 256,
+            "hold_seconds": 0 if slot is not None else max(0, hold),
+        }
+        if slot is not None:
+            payload["slot"] = slot
+        print(f"[pixelart] pushing over HTTP to {BRIDGE_URL}"
+              + (f" slot {slot}" if slot is not None else f" (hold {hold}s)"), flush=True)
+        try:
+            res = _bridge_post("/image", payload, timeout=300)
+        except Exception as exc:
+            sys.stderr.write(f"[pixelart] HTTP push failed: {exc}\n")
+            return False
+        if brightness is not None:
+            try:
+                _bridge_post("/brightness", {"value": brightness, "source": "config"}, timeout=30)
+            except Exception as exc:
+                sys.stderr.write(f"[pixelart] brightness failed: {exc}\n")
+        print(f"[pixelart] pushed: {res.get('kind')} {res.get('filename')}"
+              + (f" -> slot {res.get('slot')}" if res.get("slot") is not None else ""))
+        return True
     remote = f"echo {data} | base64 -d > /tmp/pixelart_upload.png && {BRIDGE_BIN} image /tmp/pixelart_upload.png"
     if slot is not None:
         remote += f" --slot {slot}"
@@ -116,7 +153,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out-dir", default=str(GALLERY), help="gallery directory")
     p.add_argument("--name", help="output name slug (default from prompt)")
     p.add_argument("--keep-source", action="store_true", help="keep the full-size qwen-image source next to the art")
+    p.add_argument("--bridge-url", help="push directly to pixelbridge HTTP (overrides PIXELART_BRIDGE_URL)")
     args = p.parse_args(argv)
+    if args.bridge_url:
+        global BRIDGE_URL
+        BRIDGE_URL = args.bridge_url.rstrip("/")
 
     if not args.from_image and not args.prompt:
         p.error("provide a prompt (or --from-image PATH)")
