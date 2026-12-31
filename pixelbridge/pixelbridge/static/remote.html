@@ -119,6 +119,11 @@
       <button data-pet="sleep">Sleep</button>
       <button data-pet="wake">Wake</button>
     </div>
+    <div class="actions">
+      <button data-pet="chase" data-seconds="30">Chase mouse 30s</button>
+      <button data-pet="chase-stop">Stop chase</button>
+    </div>
+    <p id="chase-line" class="small quiet">Chase idle.</p>
     <p id="noc-line" class="small quiet">Desk NOC is loading.</p>
     <div class="actions">
       <button data-noc="pause">Pause NOC</button>
@@ -210,6 +215,10 @@ function render(data) {
   } else {
     $("pet-line").innerHTML = '<span class="fault">Pixel Pet is not answering.</span>';
   }
+  const ch = data.pet_chase || {};
+  $("chase-line").textContent = ch.active
+    ? ("Chase active, " + ch.remaining_s + "s left, catches " + ch.catches + ", frames " + ch.frames)
+    : "Chase idle.";
   const noc = data.noc || {};
   if (data.noc_ok) {
     $("noc-line").textContent = "Desk NOC: " + (noc.paused ? "paused" : "running")
@@ -267,7 +276,9 @@ $("power-off").onclick = () => post("/power", { on: false }).then(poll);
 $("power-on").onclick = () => post("/power", { on: true }).then(poll);
 
 document.querySelectorAll("[data-pet]").forEach(b => b.onclick = async () => {
-  try { await post("/remote/pet", { action: b.dataset.pet }); } catch (e) { setResult($("notify-result"), e.message, true); }
+  const payload = { action: b.dataset.pet };
+  if (b.dataset.seconds) payload.seconds = Number(b.dataset.seconds);
+  try { await post("/remote/pet", payload); } catch (e) { setResult($("notify-result"), e.message, true); }
   poll();
 });
 document.querySelectorAll("[data-noc]").forEach(b => b.onclick = async () => {

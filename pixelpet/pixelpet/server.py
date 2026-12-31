@@ -95,6 +95,20 @@ def ep_wake(body: dict[str, Any]) -> dict[str, Any]:
     return _do_action("wake")
 
 
+def ep_chase(body: dict[str, Any]) -> dict[str, Any]:
+    d = _get_daemon()
+    now = time.time()
+    d.start_chase(body.get("seconds", 30.0))
+    return {"status": d.status(now)}
+
+
+def ep_chase_stop(body: dict[str, Any]) -> dict[str, Any]:
+    d = _get_daemon()
+    now = time.time()
+    d.stop_chase()
+    return {"status": d.status(now)}
+
+
 def ep_event(body: dict[str, Any]) -> dict[str, Any]:
     name = str(body.get("name", "")).strip().lower()
     if name not in sprites.STATE_FRAMES:
@@ -128,6 +142,8 @@ def create_app() -> Starlette:
         Route("/sleep", json_endpoint(ep_sleep), methods=["POST"]),
         Route("/wake", json_endpoint(ep_wake), methods=["POST"]),
         Route("/event", json_endpoint(ep_event), methods=["POST"]),
+        Route("/chase", json_endpoint(ep_chase), methods=["POST"]),
+        Route("/chase/stop", json_endpoint(ep_chase_stop), methods=["POST"]),
     ]
     return Starlette(routes=routes)
 

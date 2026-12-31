@@ -178,6 +178,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--clear", nargs="+", type=int, metavar="SLOT", help="clear these slots (0-11)")
     add_common(sp)
 
+    sp = sub.add_parser("hold", help="Hold the display away from pet/NOC for N seconds, or clear the hold")
+    sp.add_argument("seconds", nargs="?", type=int, default=60)
+    sp.add_argument("--clear", action="store_true")
+    add_common(sp)
+
     sp = sub.add_parser("snake", help="Play Snake on the display (new/step/state/stop)")
     sp.add_argument("action", nargs="?", default="state", choices=["new", "step", "state", "stop"])
     sp.add_argument("--dir", dest="direction", help="up/down/left/right (for step)")
@@ -294,6 +299,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.clear:
             return _run(call, "POST", "/slots/clear", {"slots": args.clear}, timeout=120)
         return _run(call, "GET", "/slots")
+    if cmd == "hold":
+        if args.clear:
+            return _run(call, "POST", "/hold", {"clear": True})
+        return _run(call, "POST", "/hold", {"seconds": args.seconds})
     if cmd == "snake":
         if args.action == "new":
             payload = {} if args.seed is None else {"seed": args.seed}

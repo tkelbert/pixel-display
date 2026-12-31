@@ -25,6 +25,8 @@ $PP feed              # eat 6s, +energy, +happiness, +xp
 $PP play              # happy 10s, +happiness, −energy, +xp
 $PP sleep / $PP wake
 $PP event happy --duration 8
+$PP chase 30                # Mochi chases the mouse pointer for 30s
+$PP chase --stop
 $PP preview /tmp/mochi.png
 ```
 
@@ -40,6 +42,11 @@ While the daemon is running it exposes the same controls on `http://127.0.0.1:87
   movement via `xdotool` on `DISPLAY=:0`.
 - **State** persists to `~/pixelpet/state.json` (energy/happiness slowly decay;
   XP thresholds level the pet up: 25, 70, 140, 250, …).
+- **Mouse chase:** `pixelpet chase [seconds]` (5–300 s) streams ~5 fps frames of Mochi
+  running after a cyan fish mapped from the real desktop pointer (`xdotool` on `DISPLAY=:0`).
+  Frames are pushed to pixelbridge `/frame` with `source=chase` and a 2 s hold so NOC/pet
+  step aside; it also has `POST /chase` (`{"seconds":N}`) and `POST /chase/stop`, and a
+  button pair in the remote UI.
 - Runs as systemd user service `pixelpet.service` (started after `pixelbridge.service`).
 
 ## Files

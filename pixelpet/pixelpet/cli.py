@@ -53,6 +53,9 @@ def _print_status(s: dict[str, Any], full: bool = True) -> None:
         + ("  sleeping" if pet.get("sleeping") else ""),
         f"  fed: {pet.get('total_fed')}  pets: {pet.get('total_pets')}  plays: {pet.get('total_plays')}",
     ]
+    ch = s.get("chase") or {}
+    if ch.get("active"):
+        lines.append(f"  chase: active {ch.get('remaining_s')}s left, catches {ch.get('catches')}, frames {ch.get('frames')}")
     print("\n".join(lines))
 
 
@@ -81,6 +84,12 @@ def main(argv: list[str] | None = None) -> int:
         sp = sub.add_parser(name, help=help_)
         sp.add_argument("--json", action="store_true")
         common(sp)
+
+    sp = sub.add_parser("chase", help="Make Mochi chase the mouse pointer for N seconds")
+    sp.add_argument("seconds", nargs="?", type=float, default=30.0)
+    sp.add_argument("--stop", action="store_true", help="stop the chase")
+    sp.add_argument("--json", action="store_true")
+    common(sp)
 
     sp = sub.add_parser("event", help="Set a temporary state event (happy, eat)")
     sp.add_argument("name")
@@ -112,6 +121,11 @@ def main(argv: list[str] | None = None) -> int:
             s = call("GET", "/status")
         elif cmd in ("pet", "feed", "play", "sleep", "wake"):
             s = call("POST", f"/{cmd}", {})
+        elif cmd == "chase":
+            if args.stop:
+                s = call("POST", "/chase/stop", {})
+            else:
+                s = call("POST", "/chase", {"seconds": args.seconds})
         elif cmd == "event":
             s = call("POST", "/event", {"name": args.name, "duration": args.duration})
         else:

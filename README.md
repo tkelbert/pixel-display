@@ -30,6 +30,10 @@ examples/      sample generated art (orange cat astronaut)
 - **Snake** — 16×16 grid in 2×2 blocks, playable from the remote UI, CLI (`pixelbridge snake`)
   or MCP tools (`snake_new`, `snake_step`, `snake_state`, `snake_stop`).
 - **Face-centred pixel cam** — `pixelcam --face` crops around the largest detected face.
+- **Automations** — meeting alerts, GitHub notification poll, systemd failure hooks, music
+  detection → native mic sync scene, camera-driven auto-dim/wake, animated weather page.
+- **Mouse-chasing Mochi** — `pixelpet chase 30` or the remote UI makes the cat run after the
+  desktop mouse pointer for a bit.
 
 ## How the pieces fit together
 

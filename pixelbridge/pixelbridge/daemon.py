@@ -630,6 +630,19 @@ async def ep_notify_clear(body: dict[str, Any]) -> dict[str, Any]:
     return {"cleared": n}
 
 
+async def ep_hold(body: dict[str, Any]) -> dict[str, Any]:
+    """Hold the display away from pet/NOC for N seconds (or clear the hold)."""
+    if _req_bool(body, "clear", False):
+        bridge.external_hold_until = 0.0
+        return {"cleared": True, "hold_until": 0.0}
+    seconds = _req_int(body, "seconds", 60, lo=1, hi=86400)
+    now = time.time()
+    bridge.external_hold_until = max(bridge.external_hold_until, now + seconds)
+    if (body.get("source") or "") != "pixelnoc":
+        bridge.last_external_ts = now
+    return {"seconds": seconds, "hold_until": bridge.external_hold_until, "now": now}
+
+
 # ---------------------------------------------------------------------------
 # alarm / eco / music sync / graffiti / device slots
 # ---------------------------------------------------------------------------
@@ -900,6 +913,7 @@ async def ep_remote_status(body: dict[str, Any]) -> dict[str, Any]:
         "pet_ok": bool(pet.get("ok")),
         "pet": pet.get("pet") if pet.get("ok") else None,
         "pet_state": pet.get("displayed_state") if pet.get("ok") else None,
+        "pet_chase": pet.get("chase") if pet.get("ok") else None,
         "noc_ok": bool(noc.get("ok")),
         "noc": noc if noc.get("ok") else {"ok": False, "error": noc.get("error")},
     }
@@ -907,8 +921,15 @@ async def ep_remote_status(body: dict[str, Any]) -> dict[str, Any]:
 
 async def ep_remote_pet(body: dict[str, Any]) -> dict[str, Any]:
     action = str(body.get("action", "")).strip().lower()
+    if action == "chase":
+        payload: dict[str, Any] = {}
+        if body.get("seconds") is not None:
+            payload["seconds"] = body["seconds"]
+        return await asyncio.to_thread(_local_json, PET_URL + "/chase", payload, 8.0)
+    if action in ("chase-stop", "chase_stop"):
+        return await asyncio.to_thread(_local_json, PET_URL + "/chase/stop", {}, 8.0)
     if action not in ("pet", "feed", "play", "sleep", "wake"):
-        raise ValueError("action must be pet, feed, play, sleep or wake")
+        raise ValueError("action must be pet, feed, play, sleep, wake, chase or chase-stop")
     return await asyncio.to_thread(_local_json, PET_URL + "/" + action, {}, 8.0)
 
 
@@ -956,6 +977,7 @@ ENDPOINTS: dict[str, tuple[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     "/clear": (ep_clear, "POST"),
     "/notify": (ep_notify, "POST"),
     "/notify/clear": (ep_notify_clear, "POST"),
+    "/hold": (ep_hold, "POST"),
     "/alarm": (ep_alarm, "POST"),
     "/eco": (ep_eco, "POST"),
     "/music": (ep_music, "POST"),

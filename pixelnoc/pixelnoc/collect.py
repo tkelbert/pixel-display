@@ -22,7 +22,7 @@ DEFAULT_LLM_URL = "http://127.0.0.1:8096"
 class Collector:
     def __init__(self, weather_ttl: float = 900.0, llm_ttl: float = 15.0,
                  email_ttl: float = 180.0, calendar_ttl: float = 60.0,
-                 sensors_ttl: float = 8.0):
+                 sensors_ttl: float = 4.0):
         self._prev_idle, self._prev_total = self._cpu_times()
         self._last_cpu = 0.0
         self.weather_ttl = weather_ttl
@@ -546,4 +546,71 @@ class Collector:
                 self._sensors, self._sensors_ts = stale, now
                 return stale
         self._sensors, self._sensors_ts = out, now
+        return out
+
+    # ---- GitHub notifications ---------------------------------------------
+    def github_notifications(self) -> dict[str, Any]:
+        token = os.environ.get("PIXELNOC_GITHUB_TOKEN", "").strip()
+        out: dict[str, Any] = {"ok": False, "items": [], "error": None}
+        try:
+            if token:
+                req = urllib.request.Request(
+                    "https://api.github.com/notifications?all=false&participating=false&per_page=50",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": "pixelnoc/0.1",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    data = json.loads(resp.read().decode())
+            else:
+                res = subprocess.run(
+                    ["gh", "api", "notifications?all=false&participating=false&per_page=50"],
+                    capture_output=True, text=True, timeout=12,
+                )
+                if res.returncode != 0:
+                    raise RuntimeError((res.stderr or res.stdout).strip()[:160] or "gh api failed")
+                data = json.loads(res.stdout or "[]")
+            items = []
+            for n in data if isinstance(data, list) else []:
+                if not isinstance(n, dict):
+                    continue
+                subj = n.get("subject") or {}
+                repo = n.get("repository") or {}
+                items.append({
+                    "id": str(n.get("id") or ""),
+                    "repo": str(repo.get("full_name") or ""),
+                    "title": str(subj.get("title") or ""),
+                    "type": str(subj.get("type") or ""),
+                    "reason": str(n.get("reason") or ""),
+                    "updated_at": str(n.get("updated_at") or ""),
+                })
+            out.update({"ok": True, "items": items})
+        except Exception as exc:
+            out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+
+    # ---- desktop music detection (PipeWire/PulseAudio sink inputs) --------
+    def music(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"playing": False, "app": "", "title": "", "error": None}
+        try:
+            res = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True, timeout=3)
+            if res.returncode != 0:
+                out["error"] = (res.stderr or "").strip()[:140] or f"pactl rc={res.returncode}"
+                return out
+            for block in res.stdout.split("Sink Input #")[1:]:
+                if "Corked: no" not in block:
+                    continue
+                app = re.search(r'application\.name = "([^"]*)"', block)
+                title = re.search(r'(?:media\.name|media\.title) = "([^"]*)"', block)
+                out["playing"] = True
+                out["app"] = app.group(1) if app else ""
+                out["title"] = title.group(1) if title else ""
+                break
+        except FileNotFoundError:
+            out["error"] = "pactl not installed"
+        except Exception as exc:
+            out["error"] = f"{type(exc).__name__}: {exc}"
         return out

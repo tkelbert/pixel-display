@@ -159,7 +159,7 @@ def _icon_cloud_small(d: ImageDraw.ImageDraw, oy: int = 0) -> None:
     d.line([(11, 9 + oy), (21, 9 + oy)], fill=CLOUD_SH)
 
 
-def render_weather(wx: dict[str, Any] | None, night: bool = False) -> Image.Image:
+def render_weather(wx: dict[str, Any] | None, night: bool = False, phase: int = 0) -> Image.Image:
     im = canvas()
     d = ImageDraw.Draw(im)
     cond = (wx or {}).get("cond", "") or ""
@@ -186,34 +186,53 @@ def render_weather(wx: dict[str, Any] | None, night: bool = False) -> Image.Imag
     if kind in ("sun", "partly"):
         if kind == "partly":
             _icon_sun(d, 21, 6, 2)
-            d.ellipse([3, 3, 10, 9], fill=CLOUD)
-            d.ellipse([14, 4, 24, 12], fill=CLOUD)
-            d.rectangle([5, 8, 22, 12], fill=CLOUD)
-            d.line([(7, 12), (21, 12)], fill=CLOUD_SH)
+            oy = phase % 2
+            d.ellipse([3, 3 + oy, 10, 9 + oy], fill=CLOUD)
+            d.ellipse([14, 4 + oy, 24, 12 + oy], fill=CLOUD)
+            d.rectangle([5, 8 + oy, 22, 12 + oy], fill=CLOUD)
+            d.line([(7, 12 + oy), (21, 12 + oy)], fill=CLOUD_SH)
         else:
             _icon_sun(d)
+            if phase % 2:
+                for px, py in [(14, 1), (18, 1), (14, 13), (18, 13), (9, 7), (23, 7)]:
+                    d.point((px, py), fill=(255, 250, 210))
     elif kind == "moon":
         _icon_moon(d)
+        twinkle = [(6, 3), (25, 3), (8, 10), (23, 10), (20, 2), (12, 11)]
+        for i, (px, py) in enumerate(twinkle):
+            if (i + phase) % 2 == 0:
+                d.point((px, py), fill=WHITE)
     elif kind == "cloud":
-        _icon_cloud(d, 1)
+        _icon_cloud(d, 1 + (phase % 2))
     elif kind == "rain":
         _icon_cloud_small(d, 0)
-        for x, y in [(10, 10), (16, 10), (22, 10), (13, 12), (19, 12)]:
-            d.line([(x, y), (x - 1, y + 2)], fill=CYAN)
+        drops = [(10, 10), (16, 10), (22, 10), (13, 11), (19, 11), (7, 11), (25, 11)]
+        for i, (x, y0) in enumerate(drops):
+            yy = 9 + ((phase + i) % 4)
+            d.line([(x, yy), (x - 1, min(15, yy + 2))], fill=CYAN)
     elif kind == "snow":
         _icon_cloud_small(d, 0)
-        for cx, cy in [(10, 11), (16, 12), (22, 11)]:
+        for i, (cx0, cy0) in enumerate([(9, 10), (16, 11), (23, 10), (12, 12), (20, 12)]):
+            cx = cx0 + (1 if (phase + i) % 4 == 0 else (-1 if (phase + i) % 4 == 2 else 0))
+            cy = 10 + ((phase + i) % 4)
             d.line([(cx - 1, cy), (cx + 1, cy)], fill=WHITE)
             d.line([(cx, cy - 1), (cx, cy + 1)], fill=WHITE)
     elif kind == "fog":
+        dx = (phase % 3) - 1
         for i, (x0, x1) in enumerate([(6, 25), (4, 27), (8, 24), (5, 26)]):
-            d.line([(x0, 3 + i * 3), (x1, 3 + i * 3)], fill=CLOUD_SH)
-            d.point((x1, 4 + i * 3), fill=DIM)
+            a = max(2, min(29, x0 + (dx if i % 2 == 0 else -dx)))
+            b = max(3, min(30, x1 + (dx if i % 2 == 0 else -dx)))
+            d.line([(a, 3 + i * 3), (b, 3 + i * 3)], fill=CLOUD_SH)
+            d.point((b, 4 + i * 3), fill=DIM)
     elif kind == "storm":
         _icon_cloud_small(d, 0)
-        d.line([(17, 10), (14, 13)], fill=BOLT, width=2)
-        d.line([(14, 13), (17, 13)], fill=BOLT, width=2)
-        d.line([(16, 13), (13, 16)], fill=BOLT, width=2)
+        if phase % 2 == 0:
+            d.line([(17, 10), (14, 13)], fill=BOLT, width=2)
+            d.line([(14, 13), (17, 13)], fill=BOLT, width=2)
+            d.line([(16, 13), (13, 16)], fill=BOLT, width=2)
+        else:
+            for px, py in [(11, 2), (20, 3), (14, 11), (22, 11)]:
+                d.point((px, py), fill=WHITE)
     else:
         draw_text(im, 16, 6, "NO", DIM, F3, "center")
         draw_text(im, 16, 13, "WX", DIM, F3, "center")
@@ -410,7 +429,10 @@ def build_dashboard_gif(now: dt.datetime, stats: dict[str, Any],
     rest_ms = int(round(page_seconds * 1000))
     frames.append((render_system(stats), rest_ms))
     night = now.hour < 6 or now.hour >= 19
-    frames.append((render_weather(weather, night=night), rest_ms))
+    n_weather = 4
+    w_dur = max(150, rest_ms // n_weather)
+    for i in range(n_weather):
+        frames.append((render_weather(weather, night=night, phase=i), w_dur))
     frames.append((render_host(stats), rest_ms))
     frames.append((render_llm(llm), rest_ms))
     frames.append((render_email(email), rest_ms))

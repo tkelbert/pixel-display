@@ -33,6 +33,26 @@ ALERT_PRIORITY = int(os.environ.get("PIXELNOC_ALERT_PRIORITY", "9"))
 ALERT_SECONDS = float(os.environ.get("PIXELNOC_ALERT_SECONDS", "12"))
 ALERT_STATE = Path(os.environ.get("PIXELNOC_ALERT_STATE", os.path.expanduser("~/pixelnoc/alerted.json")))
 
+AUTO_BRIGHTNESS = os.environ.get("PIXELNOC_AUTO_BRIGHTNESS", "1").strip().lower() not in ("0", "false", "no", "off", "")
+BRIGHT_LEVEL = int(os.environ.get("PIXELNOC_BRIGHT_LEVEL", "45"))
+DIM_LEVEL = int(os.environ.get("PIXELNOC_DIM_LEVEL", "8"))
+DARK_LUMA = float(os.environ.get("PIXELNOC_DARK_LUMA", "22"))
+DARK_DELAY = float(os.environ.get("PIXELNOC_DARK_DELAY", "15"))
+EMPTY_DELAY = float(os.environ.get("PIXELNOC_EMPTY_DELAY", "600"))
+SENSOR_POLL_SECONDS = float(os.environ.get("PIXELNOC_SENSOR_POLL_SECONDS", "4"))
+
+MUSIC_ENABLE = os.environ.get("PIXELNOC_MUSIC_ENABLE", "1").strip().lower() not in ("0", "false", "no", "off", "")
+MUSIC_SCENE_TYPE = int(os.environ.get("PIXELNOC_MUSIC_SCENE_TYPE", "1"))
+MUSIC_SENSITIVITY = int(os.environ.get("PIXELNOC_MUSIC_SENSITIVITY", "60"))
+MUSIC_POLL_SECONDS = float(os.environ.get("PIXELNOC_MUSIC_POLL_SECONDS", "4"))
+MUSIC_REQUIRED_POLLS = int(os.environ.get("PIXELNOC_MUSIC_REQUIRED_POLLS", "2"))
+MUSIC_HOLD_SECONDS = float(os.environ.get("PIXELNOC_MUSIC_HOLD_SECONDS", "60"))
+MUSIC_HOLD_REFRESH = float(os.environ.get("PIXELNOC_MUSIC_HOLD_REFRESH", "20"))
+
+GITHUB_ENABLE = os.environ.get("PIXELNOC_GITHUB_ENABLE", "1").strip().lower() not in ("0", "false", "no", "off", "")
+GITHUB_POLL_SECONDS = float(os.environ.get("PIXELNOC_GITHUB_POLL", "60"))
+GITHUB_STATE = Path(os.environ.get("PIXELNOC_GITHUB_STATE", os.path.expanduser("~/pixelnoc/github_seen.json")))
+
 
 class NocDaemon:
     def __init__(self) -> None:
@@ -56,6 +76,21 @@ class NocDaemon:
         self.last_alert: dict[str, Any] | None = None
         self._next_alert_check = 0.0
         self._load_alerted()
+        self._started = time.time()
+        self._next_sensor_poll = 0.0
+        self.brightness_mode: str | None = None
+        self.last_brightness_change: dict[str, Any] | None = None
+        self._dark_since: float | None = None
+        self._next_music_poll = 0.0
+        self._next_music_hold = 0.0
+        self._music_streak = 0
+        self.music_active = False
+        self.music_started = 0.0
+        self.music_info: dict[str, Any] | None = None
+        self._next_github_poll = 0.0
+        self.github_last: dict[str, Any] | None = None
+        self.last_github_alert: dict[str, Any] | None = None
+        self.github_seen, self._github_has_state = self._load_github_seen()
 
     # -- pixelbridge http (blocking helpers) -----------------------------
     @staticmethod
@@ -185,6 +220,159 @@ class NocDaemon:
             self._prune_alerted(now)
             await asyncio.to_thread(self._save_alerted)
 
+    # -- GitHub notification trigger --------------------------------------
+    def _load_github_seen(self) -> tuple[dict[str, float], bool]:
+        try:
+            data = json.loads(GITHUB_STATE.read_text())
+            if isinstance(data, dict):
+                return {str(k): float(v) for k, v in data.items()}, True
+        except Exception:
+            pass
+        return {}, False
+
+    def _save_github_seen(self) -> None:
+        try:
+            GITHUB_STATE.parent.mkdir(parents=True, exist_ok=True)
+            now = time.time()
+            self.github_seen = {k: v for k, v in self.github_seen.items() if v > now - 14 * 86400}
+            tmp = GITHUB_STATE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.github_seen))
+            os.replace(tmp, GITHUB_STATE)
+        except Exception as exc:
+            log.warning("could not save github state: %s", exc)
+
+    def _bridge_post_ok(self, path: str, payload: dict[str, Any], timeout: float = 8.0) -> bool:
+        try:
+            return bool(self._post(path, payload, timeout=timeout).get("ok", False))
+        except Exception as exc:
+            log.debug("bridge call %s failed: %s", path, exc)
+            return False
+
+    async def _github_tick(self, now: float) -> None:
+        if not GITHUB_ENABLE or now < self._next_github_poll:
+            return
+        self._next_github_poll = now + GITHUB_POLL_SECONDS
+        res = await asyncio.to_thread(self.collector.github_notifications)
+        items = res.get("items") or [] if res.get("ok") else []
+        self.github_last = {"ok": bool(res.get("ok")), "count": len(items),
+                            "error": res.get("error"), "fetched": now}
+        if not res.get("ok"):
+            return
+        if not self._github_has_state:
+            self.github_seen = {str(i.get("id")): now for i in items if i.get("id")}
+            self._github_has_state = True
+            await asyncio.to_thread(self._save_github_seen)
+            return
+        new = [i for i in items if str(i.get("id")) not in self.github_seen]
+        for i in items:
+            if i.get("id"):
+                self.github_seen[str(i.get("id"))] = now
+        if new:
+            meta = await asyncio.to_thread(self._meta)
+            if meta and meta.get("connected") and not self.music_active:
+                if len(new) == 1:
+                    it = new[0]
+                    repo = str(it.get("repo") or "")
+                    title = str(it.get("title") or it.get("type") or "notification")
+                    text = f"GitHub {repo}: {title}" if repo else f"GitHub: {title}"
+                else:
+                    repos = sorted({str(i.get("repo")) for i in new if i.get("repo")})
+                    suffix = f" ({repos[0]})" if len(repos) == 1 else (f" ({len(repos)} repos)" if repos else "")
+                    text = f"GitHub: {len(new)} new notifications{suffix}"
+                payload = {"text": text[:120], "icon": "chat", "priority": 6,
+                           "duration": 10, "source": "notify"}
+                if await asyncio.to_thread(self._post_notify, payload):
+                    self.last_github_alert = {"text": payload["text"], "count": len(new), "sent": now}
+                    log.info("github notification: %s", payload["text"])
+        await asyncio.to_thread(self._save_github_seen)
+
+    # -- music -> native mic sync scene ------------------------------------
+    async def _music_tick(self, now: float) -> None:
+        if not MUSIC_ENABLE or now < self._next_music_poll:
+            return
+        self._next_music_poll = now + MUSIC_POLL_SECONDS
+        info = await asyncio.to_thread(self.collector.music)
+        self.music_info = {"playing": bool(info.get("playing")), "app": info.get("app") or "",
+                           "title": info.get("title") or "", "error": info.get("error")}
+        if info.get("playing"):
+            self._music_streak += 1
+        else:
+            self._music_streak = 0
+        if not self.music_active:
+            if self._music_streak >= max(1, MUSIC_REQUIRED_POLLS):
+                meta = await asyncio.to_thread(self._meta)
+                if meta and meta.get("connected"):
+                    ok = await asyncio.to_thread(self._bridge_post_ok, "/music", {
+                        "action": "scene", "type": MUSIC_SCENE_TYPE,
+                        "sensitivity": MUSIC_SENSITIVITY, "source": "pixelnoc",
+                    })
+                    if ok:
+                        await asyncio.to_thread(self._bridge_post_ok, "/hold", {
+                            "seconds": MUSIC_HOLD_SECONDS, "source": "pixelnoc",
+                        })
+                        self.music_active = True
+                        self.music_started = now
+                        self._next_music_hold = now + MUSIC_HOLD_REFRESH
+                        log.info("music playing (%s): switching to native mic sync scene %d",
+                                 info.get("app") or "audio", MUSIC_SCENE_TYPE)
+        else:
+            if not info.get("playing"):
+                await asyncio.to_thread(self._bridge_post_ok, "/hold", {"clear": True, "source": "pixelnoc"})
+                await asyncio.to_thread(self._bridge_post_ok, "/music", {"action": "stop", "source": "pixelnoc"})
+                self.music_active = False
+                self.next_refresh = 0.0
+                log.info("music stopped: restoring dashboard")
+            elif now >= self._next_music_hold:
+                self._next_music_hold = now + MUSIC_HOLD_REFRESH
+                await asyncio.to_thread(self._bridge_post_ok, "/hold", {
+                    "seconds": MUSIC_HOLD_SECONDS, "source": "pixelnoc",
+                })
+
+    # -- presence-aware auto brightness ------------------------------------
+    async def _brightness_tick(self, now: float) -> None:
+        if not AUTO_BRIGHTNESS or self.music_active or now < self._next_sensor_poll:
+            return
+        self._next_sensor_poll = now + SENSOR_POLL_SECONDS
+        sens = await asyncio.to_thread(self.collector.sensors)
+        if not sens or not sens.get("ok") or sens.get("error"):
+            return
+        self.last_sensors = sens
+        luma = float(sens.get("luma") or 0.0)
+        age_raw = sens.get("last_motion_age_s")
+        age = None if age_raw is None else float(age_raw)
+        presence = str(sens.get("presence") or "quiet")
+        motion_now = presence == "motion" or (age is not None and age < 8.0)
+        if motion_now:
+            self._dark_since = None
+        elif luma <= DARK_LUMA:
+            if self._dark_since is None:
+                self._dark_since = now
+        else:
+            self._dark_since = None
+        empty = ((age is not None and age >= EMPTY_DELAY)
+                 or (age is None and (now - self._started) >= EMPTY_DELAY))
+        want_dim = empty or (self._dark_since is not None and (now - self._dark_since) >= DARK_DELAY)
+        if motion_now:
+            want_dim = False
+        if luma >= DARK_LUMA + 8.0:
+            want_dim = empty
+        target = "dim" if want_dim else "bright"
+        if target == self.brightness_mode:
+            return
+        meta = await asyncio.to_thread(self._meta)
+        if not meta or not meta.get("connected"):
+            return
+        value = DIM_LEVEL if target == "dim" else BRIGHT_LEVEL
+        ok = await asyncio.to_thread(self._bridge_post_ok, "/brightness", {
+            "value": value, "source": "pixelnoc",
+        })
+        if ok:
+            reason = "empty" if empty else ("dark" if target == "dim" else ("motion" if motion_now else "light"))
+            self.brightness_mode = target
+            self.last_brightness_change = {"mode": target, "value": value, "reason": reason, "at": now}
+            log.info("brightness -> %d (%s; %s, luma %.0f, motion age %s)",
+                     value, target, reason, luma, "never" if age is None else f"{age:.0f}s")
+
     # -- loop -------------------------------------------------------------
     async def step(self) -> None:
         if self.paused or self.current_notif is not None:
@@ -194,6 +382,11 @@ class NocDaemon:
         if not ALERT_DISABLE and ALERT_MINUTES > 0 and now >= self._next_alert_check:
             self._next_alert_check = now + 15.0
             await self._check_alerts(now)
+        await self._github_tick(now)
+        await self._music_tick(now)
+        await self._brightness_tick(now)
+        if self.music_active:
+            return
 
         if self.paused:
             return
@@ -301,6 +494,32 @@ class NocDaemon:
                 "priority": ALERT_PRIORITY,
                 "alerted_count": len(self.alerted),
                 "last": self.last_alert,
+            },
+            "brightness_automation": {
+                "enabled": AUTO_BRIGHTNESS,
+                "mode": self.brightness_mode,
+                "bright_level": BRIGHT_LEVEL,
+                "dim_level": DIM_LEVEL,
+                "dark_luma": DARK_LUMA,
+                "dark_delay": DARK_DELAY,
+                "empty_delay": EMPTY_DELAY,
+                "last": self.last_brightness_change,
+            },
+            "music": {
+                "enabled": MUSIC_ENABLE,
+                "active": self.music_active,
+                "playing": bool((self.music_info or {}).get("playing")),
+                "app": (self.music_info or {}).get("app"),
+                "title": (self.music_info or {}).get("title"),
+                "scene_type": MUSIC_SCENE_TYPE,
+                "sensitivity": MUSIC_SENSITIVITY,
+                "last": self.music_info,
+            },
+            "github": {
+                "enabled": GITHUB_ENABLE,
+                "last": self.github_last,
+                "last_alert": self.last_github_alert,
+                "seen": len(self.github_seen),
             },
         }
 

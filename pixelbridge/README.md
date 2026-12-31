@@ -121,7 +121,8 @@ $PB snake stop
 ```
 
 HTTP additions: `POST /notify` (`text`, `duration`, `priority` 1-10, `color`, `icon`),
-`POST /notify/clear`, `POST /alarm`, `POST /eco`, `POST /music`, `POST /graffiti`,
+`POST /notify/clear`, `POST /hold` (`{"seconds":N}` or `{"clear":true}` — hold the display
+away from pet/NOC without drawing), `POST /alarm`, `POST /eco`, `POST /music`, `POST /graffiti`,
 `GET /slots`, `POST /slots/clear`, `GET/POST /game/snake*`, `GET /preview.png`,
 `GET /remote` (phone remote page), `GET /remote/status`, `POST /remote/pet`,
 `POST /remote/noc`. `GET /` redirects to `/remote`.
@@ -129,6 +130,23 @@ HTTP additions: `POST /notify` (`text`, `duration`, `priority` 1-10, `color`, `i
 The notification hub runs inside the daemon: it shows an optional icon (bell, mail, check,
 alert, heart, chat, info) for ~1.5 s then a scrolling message, holds Pixel Pet / Desk NOC
 for the duration, and lets priority 10 alerts preempt lower-priority messages.
+
+## systemd failure alerts
+
+`contrib/pixelnotify@.service` is a oneshot template that sends a priority-10 alert
+notification when a user unit fails. Install it as
+`~/.config/systemd/user/pixelnotify@.service`, then add a drop-in for any unit you want
+watched:
+
+```ini
+# ~/.config/systemd/user/pixelnoc.service.d/notify-failure.conf
+[Unit]
+OnFailure=pixelnotify@%n.service
+```
+
+Then `systemctl --user daemon-reload`. A failing `pixelnoc.service` fires
+`pixelnotify@pixelnoc.service.service` which runs
+`pixelnotify "pixelnoc.service failed" --icon alert --priority 10`.
 
 ## Hold (pause the pixelpet)
 

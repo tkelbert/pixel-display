@@ -7,6 +7,7 @@ import base64
 import datetime as dt
 import json
 import logging
+import math
 import os
 import subprocess
 import time
@@ -15,7 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import sprites
+from . import chase, sprites
 
 log = logging.getLogger("pixelpet")
 
@@ -46,6 +47,19 @@ class Activity:
         self.last_cpu = 0.0
         self.display_env = dict(os.environ, DISPLAY=os.environ.get("DISPLAY", ":0"))
         self.xdotool_ok = self._probe_xdotool()
+        self._screen: tuple[int, int] | None = None
+
+    def screen_size(self) -> tuple[int, int]:
+        if self._screen:
+            return self._screen
+        try:
+            out = subprocess.run(["xdotool", "getdisplaygeometry"], env=self.display_env,
+                                 capture_output=True, text=True, timeout=2).stdout.split()
+            if len(out) >= 2:
+                self._screen = (max(1, int(out[0])), max(1, int(out[1])))
+        except Exception:
+            pass
+        return self._screen or (1920, 1080)
 
     @staticmethod
     def _cpu_times() -> tuple[int, int]:
@@ -287,6 +301,15 @@ class PetDaemon:
         self.last_desired = "idle"
         self._last_save = time.time()
         self._stop = False
+        self.chase_active = False
+        self.chase_until = 0.0
+        self.chase_catches = 0
+        self.chase_frames = 0
+        self.chase_started = 0.0
+        self.chase_caught = False
+        self.chase_pos: list[float] = [16.0, 20.0]
+        self.chase_target: list[int] = [16, 8]
+        self.chase_last_error: str | None = None
 
     # -- pixelbridge HTTP (blocking; run in thread) ----------------------
     @staticmethod
@@ -369,16 +392,119 @@ class PetDaemon:
             "control": self.pet.snapshot(now),
         }
 
+    # -- mouse-chasing mode ------------------------------------------------
+    def _chase_status(self, now: float | None = None) -> dict[str, Any]:
+        now = time.time() if now is None else now
+        return {
+            "active": self.chase_active,
+            "remaining_s": round(max(0.0, self.chase_until - now), 1) if self.chase_active else 0.0,
+            "catches": self.chase_catches,
+            "frames": self.chase_frames,
+            "pos": [round(self.chase_pos[0], 1), round(self.chase_pos[1], 1)],
+            "target": [int(self.chase_target[0]), int(self.chase_target[1])],
+            "error": self.chase_last_error,
+        }
+
+    def start_chase(self, seconds: float = 30.0) -> dict[str, Any]:
+        try:
+            seconds = float(seconds)
+        except (TypeError, ValueError):
+            raise ValueError("seconds must be a number") from None
+        seconds = max(5.0, min(300.0, seconds))
+        now = time.time()
+        if not self.chase_active:
+            self.chase_pos = [16.0, 20.0]
+            self.chase_target = [16, 8]
+            self.chase_catches = 0
+            self.chase_frames = 0
+            self.chase_caught = False
+            self.chase_last_error = None
+            self.chase_started = now
+        self.chase_active = True
+        self.chase_until = now + seconds
+        return {"chase": self._chase_status(now)}
+
+    def stop_chase(self) -> dict[str, Any]:
+        self.chase_until = 0.0
+        self.chase_active = False
+        return {"chase": self._chase_status(time.time())}
+
+    def _read_mouse_target(self) -> list[int] | None:
+        pos = self.activity._mouse_pos()
+        if not pos:
+            return None
+        try:
+            mx, my = float(pos[0]), float(pos[1])
+        except (TypeError, ValueError):
+            return None
+        sx, sy = self.activity.screen_size()
+        tx = int(round(mx / max(1, sx) * (chase.W - 1)))
+        ty = int(round(my / max(1, sy) * (chase.H - 1)))
+        return [max(2, min(chase.W - 3, tx)), max(2, min(chase.H - 3, ty))]
+
+    def _push_chase_frame(self, raw: bytes, hold: float = 2.0) -> bool:
+        payload = {"data": base64.b64encode(raw).decode(), "source": "chase",
+                   "hold_seconds": hold, "png": True}
+        try:
+            res = self._bridge_post("/frame", payload, timeout=8.0)
+            return bool(res.get("ok"))
+        except Exception as exc:
+            self.chase_last_error = f"{type(exc).__name__}: {exc}"
+            return False
+
+    async def _chase_loop(self) -> None:
+        while not self._stop:
+            try:
+                now = time.time()
+                if self.chase_active and now < self.chase_until:
+                    target = await asyncio.to_thread(self._read_mouse_target)
+                    if target:
+                        self.chase_target = target
+                    cx, cy = self.chase_pos
+                    tx, ty = self.chase_target
+                    dx, dy = tx - cx, ty - cy
+                    dist = math.hypot(dx, dy)
+                    if dist > 0.5:
+                        step = min(dist, 1.7)
+                        cx += dx / dist * step
+                        cy += dy / dist * step
+                    self.chase_pos = [cx, cy]
+                    near = dist <= 2.4
+                    if near and not self.chase_caught:
+                        self.chase_catches += 1
+                    self.chase_caught = near
+                    im = chase.render_frame(cx, cy, tx, ty, tick=self.chase_frames, caught=near)
+                    raw = im.tobytes()
+                    meta = await asyncio.to_thread(self._get_meta)
+                    if meta and meta.get("connected"):
+                        await asyncio.to_thread(self._push_chase_frame, raw)
+                    self.chase_frames += 1
+                    await asyncio.sleep(0.18)
+                    continue
+                elif self.chase_active:
+                    self.chase_active = False
+                    log.info("chase ended (catches %d, frames %d)", self.chase_catches, self.chase_frames)
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.chase_last_error = f"{type(exc).__name__}: {exc}"
+                await asyncio.sleep(0.2)
+
     async def run(self) -> None:
         self.pet.load()
         PET_DIR.mkdir(parents=True, exist_ok=True)
         log.info("pixelpet starting (bridge=%s, state=%s)", BRIDGE_URL, STATE_FILE)
-        while not self._stop:
-            try:
-                await self.step()
-            except Exception:
-                log.exception("pixelpet step failed")
-            await asyncio.sleep(TICK_SECONDS)
+        chase_task = asyncio.create_task(self._chase_loop())
+        try:
+            while not self._stop:
+                try:
+                    await self.step()
+                except Exception:
+                    log.exception("pixelpet step failed")
+                await asyncio.sleep(TICK_SECONDS)
+        finally:
+            chase_task.cancel()
 
     def status(self, now: float | None = None) -> dict[str, Any]:
         now = time.time() if now is None else now
@@ -391,4 +517,5 @@ class PetDaemon:
             "gpu": self.activity.last_gpu,
             "last_push_age_s": round(now - self.last_push_ts, 1) if self.last_push_ts else None,
             "pet": self.pet.snapshot(now),
+            "chase": self._chase_status(now),
         }
