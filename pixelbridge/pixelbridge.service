@@ -9,6 +9,7 @@ WorkingDirectory=/home/theeverjew/pixelbridge
 ExecStart=/home/theeverjew/pixelbridge/.venv/bin/pixelbridge serve --host 127.0.0.1 --port 8787
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target
