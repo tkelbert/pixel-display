@@ -132,7 +132,7 @@ class NocDaemon:
                 self.notif_until = 0.0
             return
 
-        if self.last_gif_ts == 0.0 or now >= self.next_refresh:
+        if now >= self.next_refresh:
             stats, weather, llm, email, cal, sensors = await asyncio.gather(
                 asyncio.to_thread(self.collector.stats),
                 asyncio.to_thread(self.collector.weather),
