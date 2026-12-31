@@ -15,8 +15,12 @@ Renders all pages into one looping animated GIF (`source: pixelnoc`) and uploads
 | **Mail** (5 s) | Gmail unread count for the configured query and latest sender (IMAP, cached 3 min) |
 | **Next** (5 s) | next calendar event from ICS files/URL, Evolution or Thunderbird's cached calendars |
 | **Room** (5 s) | UVC camera luma (dark/dim/bright) and motion presence |
+| **AI usage** (4 × 5 s: Claude, Antigravity, OpenAI, DeepSeek) | 5-hour tokens with usage bar, 7-day tokens, estimated value; DeepSeek account balance; OpenAI official plan limits in the remote UI |
 
-Refreshed every 50 s (one full 40 s cycle plus buffer) so the clock and stats stay current.
+Refreshed every 70 s (one full 60 s cycle plus buffer) so the clock and stats stay current.
+AI usage comes from `~/api_analyzer/ai-usage/ai-usage --json` + `--nav --json`
+(refreshed every 60 s, cached); the same normalized data is exposed in `/status` as
+`ai_usage` and rendered as cards in the pixelbridge remote UI.
 
 ## Mail query
 
@@ -65,8 +69,10 @@ logged-in `gh api` CLI. Disable with `PIXELNOC_GITHUB_ENABLE=0`.
 
 ## Music → native mic sync
 
-While desktop audio is playing (detected via PipeWire/PulseAudio `pactl list sink-inputs`,
-two consecutive 4 s polls), Desk NOC pauses the dashboard and puts the display into the
+While desktop audio is playing (detected via PipeWire/PulseAudio `pactl list sink-inputs`
+plus actual signal level sampled from the sink monitor with `parec`; an idle uncorked
+stream like `fluidsynth.service` is silent and ignored; two consecutive 4 s polls),
+Desk NOC pauses the dashboard and puts the display into the
 display's own microphone music-sync scene (`/music action=scene`, holding the display
 via `/hold` while refreshing the hold every 20 s). When audio stops it clears the hold and
 restores the NOC loop immediately. Env: `PIXELNOC_MUSIC_ENABLE` (default 1),
@@ -97,9 +103,12 @@ busy/errored. Env: `PIXELNOC_AUTO_BRIGHTNESS`, `PIXELNOC_DARK_LUMA`, `PIXELNOC_D
 | `PIXELNOC_MUSIC_ENABLE` | on | replace dashboard with mic sync while audio plays |
 | `PIXELNOC_AUTO_BRIGHTNESS` | on | camera-driven dim/wake brightness |
 | `PIXELNOC_EMAIL_ALERT` / `PIXELNOC_EMAIL_ALERT_POLL` | on / `60` | new important-unread notification |
+| `PIXELNOC_AI_USAGE_ENABLE` | on | show AI plan usage pages |
+| `PIXELNOC_AI_USAGE_CMD` | `~/api_analyzer/ai-usage/ai-usage` | ai-usage CLI used for subscription usage |
+| `PIXELNOC_AI_USAGE_POLL` | `60` | seconds between ai-usage refreshes |
 | `PIXELNOC_CAMERA` | `/dev/video0` | UVC camera for the Room page |
 | `PIXELNOC_PAGE_SECONDS` | `5` | seconds per page |
-| `PIXELNOC_REFRESH_SECONDS` | `50` | dashboard refresh interval |
+| `PIXELNOC_REFRESH_SECONDS` | `70` | dashboard refresh interval |
 
 ## Notifications
 
@@ -135,7 +144,7 @@ pp-cli run --peer pp-desktop-ts -- '~/pixelnoc/.venv/bin/pixelnoc pause'
 
 ## Config (env, on the desktop unit)
 
-`PIXELNOC_PAGE_SECONDS` (6), `PIXELNOC_REFRESH_SECONDS` (48), `PIXELNOC_YIELD_SECONDS` (15),
+`PIXELNOC_PAGE_SECONDS` (5), `PIXELNOC_REFRESH_SECONDS` (65), `PIXELNOC_YIELD_SECONDS` (15),
 `PIXELNOC_WEATHER_TTL` (900), `PIXELNOC_PORT` (8792), `PIXELBRIDGE_URL`.
 
 ## Files

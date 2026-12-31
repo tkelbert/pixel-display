@@ -20,7 +20,8 @@ mcp = MCPServer(
         "set_brightness and set_power for basic control, show_clock, start_countdown, show_score, show_effect for widgets. "
         "notify queues priority notifications (icons: bell, mail, check, alert, heart, chat, info); "
         "set_alarm / set_eco / music_sync expose native device modes; list_slots / clear_slots manage the 12 persistent slots; "
-        "snake_new / snake_step / snake_state / snake_stop play Snake on the display."
+        "snake_new / snake_step / snake_state / snake_stop play Snake on the display; "
+        "list_screensavers / start_screensaver / stop_screensaver run generative pixel-art screensavers."
     ),
 )
 
@@ -239,6 +240,30 @@ def snake_state() -> dict[str, Any]:
 def snake_stop() -> dict[str, Any]:
     """End the current Snake game and let the pet/NOC take the display back."""
     return _call("POST", "/game/snake/stop", {})
+
+
+@mcp.tool()
+def list_screensavers() -> dict[str, Any]:
+    """List available generative screensaver/art modes and current screensaver state."""
+    return _call("GET", "/screensaver")
+
+
+@mcp.tool()
+def start_screensaver(mode: str = "random", fps: int = 8, cycle_seconds: float | None = None,
+                      seed: int | None = None) -> dict[str, Any]:
+    """Start a generative pixel-art screensaver. mode: starfield, matrix, fire, plasma, aurora, dvd, fireworks, ripples, random, or cycle. fps 1-15. cycle_seconds rotates modes while running."""
+    payload: dict[str, Any] = {"mode": mode, "fps": fps}
+    if cycle_seconds is not None:
+        payload["cycle_seconds"] = cycle_seconds
+    if seed is not None:
+        payload["seed"] = seed
+    return _call("POST", "/screensaver/start", payload, timeout=30)
+
+
+@mcp.tool()
+def stop_screensaver() -> dict[str, Any]:
+    """Stop the running screensaver and let the pet/NOC take the display back."""
+    return _call("POST", "/screensaver/stop", {})
 
 
 def main() -> None:

@@ -189,6 +189,13 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--seed", type=int)
     add_common(sp)
 
+    sp = sub.add_parser("screensaver", help="Run a generative screensaver/art animation (starfield, matrix, fire, plasma, aurora, dvd, fireworks, ripples, random, cycle)")
+    sp.add_argument("mode", nargs="?", default="random", help="mode name, random, cycle, list, status or stop")
+    sp.add_argument("--fps", type=int, default=8, help="animation frame rate 1-15 (default 8)")
+    sp.add_argument("--cycle-seconds", type=float, default=None, help="rotate modes every N seconds (cycle mode default 20)")
+    sp.add_argument("--seed", type=int, default=None)
+    add_common(sp)
+
     args = p.parse_args(argv)
     if getattr(args, "url", None):
         import os
@@ -312,6 +319,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "stop":
             return _run(call, "POST", "/game/snake/stop", {}, timeout=30)
         return _run(call, "GET", "/game/snake")
+    if cmd == "screensaver":
+        action = str(args.mode).strip().lower()
+        if action == "stop":
+            return _run(call, "POST", "/screensaver/stop", {}, timeout=30)
+        if action in ("status", "list"):
+            return _run(call, "GET", "/screensaver")
+        payload: dict[str, Any] = {"mode": action, "fps": args.fps}
+        if args.cycle_seconds is not None:
+            payload["cycle_seconds"] = args.cycle_seconds
+        if args.seed is not None:
+            payload["seed"] = args.seed
+        return _run(call, "POST", "/screensaver/start", payload, timeout=30)
     if cmd == "image":
         try:
             with open(args.path, "rb") as fh:

@@ -31,6 +31,14 @@
   .thumb { width: 64px; height: 64px; image-rendering: pixelated; display: block; background: var(--well); border: 1px solid var(--edge); border-radius: 4px; }
   .slot .small { font-size: 0.75rem; }
   .slot button { min-height: 44px; font-size: 0.875rem; }
+  .subs { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .sub-card { display: grid; gap: 6px; align-content: start; padding: 12px; background: var(--well); border: 1px solid var(--edge); border-radius: 4px; }
+  .sub-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .sub-head strong { color: var(--sub, var(--ink)); }
+  .meter { height: 8px; background: var(--page); border: 1px solid var(--edge); border-radius: 3px; overflow: hidden; }
+  .meter > span { display: block; height: 100%; }
+  .spark { display: flex; align-items: flex-end; gap: 3px; height: 22px; }
+  .spark span { flex: 1; min-height: 2px; background: var(--sub, var(--signal)); opacity: 0.8; }
   .notes { display: grid; gap: 4px; max-width: 60ch; }
   @media (max-width: 640px) { .screen { padding-left: 34px; } }
 </style>
@@ -122,6 +130,7 @@
       <button id="clear">Clear screen</button>
       <button id="power-off">Turn off</button>
       <button id="power-on">Turn on</button>
+      <span id="action-result" class="small quiet" aria-live="polite"></span>
     </div>
   </div>
 </section>
@@ -152,6 +161,47 @@
       <label class="check"><input type="checkbox" id="auto-bright" checked> Auto brightness</label>
       <label class="check"><input type="checkbox" id="auto-music" checked> Music to mic sync</label>
     </div>
+  </div>
+</section>
+
+<section class="axis">
+  <span>AI usage</span>
+  <div>
+    <div id="subs" class="subs" aria-live="polite"><p class="small quiet">Loading subscription usage...</p></div>
+    <p id="subs-meta" class="small quiet"></p>
+  </div>
+</section>
+
+<section class="axis">
+  <span>Screensaver</span>
+  <div>
+    <div class="row">
+      <div class="field">
+        <label for="ss-mode" class="small quiet">Mode</label>
+        <select id="ss-mode">
+          <option value="random">Random mode</option>
+          <option value="cycle">Cycle all modes (every 20s)</option>
+          <option value="starfield">Starfield Warp</option>
+          <option value="matrix">Matrix Rain</option>
+          <option value="fire">Pixel Fire</option>
+          <option value="plasma">Neon Plasma</option>
+          <option value="aurora">Aurora Borealis</option>
+          <option value="dvd">Bouncing Pixel</option>
+          <option value="fireworks">Pixel Fireworks</option>
+          <option value="ripples">Neon Ripples</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="ss-fps" class="small quiet">FPS</label>
+        <input id="ss-fps" type="number" value="8" min="1" max="15">
+      </div>
+    </div>
+    <div class="actions">
+      <button id="ss-start" class="primary">Start screensaver</button>
+      <button id="ss-stop">Stop</button>
+      <span id="ss-result" class="small quiet" aria-live="polite"></span>
+    </div>
+    <p id="ss-line" class="small quiet">Screensaver idle.</p>
   </div>
 </section>
 
@@ -259,7 +309,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const TONE = { cyan: [0,224,255], white: [232,244,255], green: [0,255,136], gold: [255,210,63], red: [255,80,90], pink: [255,107,157] };
-let lastPreviewTs = 0, lastMetaKey = '', lastSlotsKey = '';
+let lastPreviewTs = 0, lastMetaKey = '', lastSlotsKey = '', lastSubsKey = '';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 async function post(path, body) {
@@ -281,6 +331,71 @@ function ago(ts) {
   if (s < 60) return s + "s ago";
   if (s < 3600) return Math.round(s / 60) + "m ago";
   return Math.round(s / 3600) + "h ago";
+}
+
+function fmtTokens(n) {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+  if (n >= 1e8) return Math.round(n / 1e6) + "M";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e5) return Math.round(n / 1e3) + "k";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + "k";
+  return String(n);
+}
+
+function renderSubscriptions(usage) {
+  const key = JSON.stringify(usage || null);
+  if (key === lastSubsKey) return;
+  lastSubsKey = key;
+  if (!usage) {
+    $("subs").innerHTML = '<p class="small quiet">Waiting for pixelnoc usage data...</p>';
+    $("subs-meta").textContent = "";
+    return;
+  }
+  if (!usage.ok) {
+    $("subs").innerHTML = '<p class="small fault">Could not read AI usage: ' + esc(usage.error || "unknown error") + '</p>';
+    $("subs-meta").textContent = "";
+    return;
+  }
+  const order = ["claude", "antigravity", "openai", "deepseek"];
+  const cards = order.map(id => {
+    const p = (usage.providers || {})[id];
+    if (!p) return "";
+    const w5 = p.window_5h || {}, wk = p.window_7d || {};
+    const ratio = typeof p.used_ratio === "number" ? p.used_ratio : null;
+    const pct = ratio === null ? "usage limit n/a" : Math.round(ratio * 100) + "% of limit";
+    const width = ratio === null ? 0 : Math.max(0, Math.min(100, ratio * 100));
+    const days = p.daily || [];
+    const peak = Math.max(1, ...days.map(d => Number(d.tokens) || 0));
+    const bars = days.map(d => '<span style="height:' + Math.max(4, Math.round((Number(d.tokens) || 0) / peak * 100)) + '%" title="' + esc(d.date) + ': ' + fmtTokens(d.tokens) + '"></span>').join("");
+    const cap = p.capacity_tokens ? ' · cap ' + fmtTokens(p.capacity_tokens) + (p.capacity_source ? ' (' + esc(p.capacity_source) + ')' : '') : "";
+    const bal = (p.balance && p.balance.total !== null && p.balance.total !== undefined)
+      ? '<div class="small quiet">Balance $' + Number(p.balance.total).toFixed(2) + ' · ' + esc(p.balance.status || "") + '</div>' : "";
+    let official = "";
+    if (p.official_5h_used_pct !== null && p.official_5h_used_pct !== undefined || p.official_7d_used_pct !== null && p.official_7d_used_pct !== undefined) {
+      const bits = [];
+      if (p.plan_type) bits.push(esc(p.plan_type) + " plan");
+      if (p.official_5h_used_pct !== null && p.official_5h_used_pct !== undefined) bits.push("5h " + Math.round(p.official_5h_used_pct) + "%");
+      if (p.official_7d_used_pct !== null && p.official_7d_used_pct !== undefined) bits.push("7d " + Math.round(p.official_7d_used_pct) + "%");
+      official = '<div class="small quiet">Official: ' + bits.join(" · ") + (p.official_fresh ? "" : " · last known") + '</div>';
+    }
+    const kindLabel = p.kind === "api" ? "API" : ("Subscription" + (p.plan_type ? " · " + esc(p.plan_type) : ""));
+    return '<div class="sub-card" style="--sub:' + esc(p.color || "var(--signal)") + '">'
+      + '<div class="sub-head"><strong>' + esc(p.name || id) + '</strong><span class="small quiet">' + kindLabel + '</span></div>'
+      + '<div class="inline"><span class="mono" style="font-size:1.5rem">' + fmtTokens(w5.tokens) + '</span><span class="small quiet">5h · ' + (w5.requests || 0) + ' req</span></div>'
+      + '<div class="meter" role="img" aria-label="' + esc(pct) + '"><span style="width:' + width + '%"></span></div>'
+      + '<div class="small quiet">' + esc(pct) + cap + '</div>'
+      + '<div class="inline"><span class="mono">' + fmtTokens(wk.tokens) + '</span><span class="small quiet">7d · ~$' + Number(wk.cost_usd || 0).toFixed(2) + ' est.</span></div>'
+      + '<div class="spark" aria-label="daily token usage">' + bars + '</div>'
+      + official + bal
+      + '</div>';
+  }).join("");
+  $("subs").innerHTML = cards;
+  const meta = [];
+  if (usage.recommendation) meta.push(usage.recommendation);
+  if (usage.fetched) meta.push("updated " + ago(usage.fetched));
+  if (usage.error) meta.push("warning: " + usage.error);
+  $("subs-meta").textContent = meta.join(" · ");
 }
 
 function render(data) {
@@ -339,6 +454,7 @@ function render(data) {
   const noc = data.noc || {};
   if (data.noc_ok) {
     $("noc-line").textContent = "Desk NOC: " + (noc.paused ? "paused" : "running")
+      + (noc.music && noc.music.active ? ", music sync active" : "")
       + (noc.yielding ? ", yielding to another display user" : "")
       + (noc.current_notification ? ", showing \"" + noc.current_notification + "\"" : "")
       + (typeof noc.last_push_age_s === "number" ? ", last push " + Math.round(noc.last_push_age_s) + "s ago" : "")
@@ -348,6 +464,15 @@ function render(data) {
     $("noc-line").textContent = "Desk NOC is not answering.";
     $("noc-line").className = "small fault";
   }
+  renderSubscriptions(data.noc && data.noc.ai_usage);
+  const ss = data.screensaver || {};
+  $("ss-line").textContent = ss.active
+    ? ("Running " + (ss.mode || "random") + " at " + (ss.fps || 8) + " fps, " + (ss.frames || 0) + "-frame loop"
+       + (ss.uploads ? ", " + ss.uploads + " upload" + (ss.uploads === 1 ? "" : "s") : "")
+       + (ss.cycle_seconds ? ", rotating every " + ss.cycle_seconds + "s" : "")
+       + (ss.error ? ", error: " + ss.error : ""))
+    : (ss.error ? "Screensaver stopped: " + ss.error : "Screensaver idle.");
+  $("ss-line").className = "small " + (ss.error ? "fault" : "quiet");
   const auto = (data.noc && data.noc.automation) || {};
   if (document.activeElement !== $("auto-bright")) $("auto-bright").checked = auto.auto_brightness !== false;
   if (document.activeElement !== $("auto-music")) $("auto-music").checked = auto.music !== false;
@@ -390,10 +515,19 @@ $("bright").addEventListener("change", async () => {
   try { await post("/brightness", { value: Number($("bright").value), source: "config" }); } catch (e) { setResult($("notify-result"), e.message, true); }
   poll();
 });
-$("show-clock").onclick = () => post("/clock", {}).then(poll);
-$("clear").onclick = () => post("/clear", {}).then(poll);
-$("power-off").onclick = () => post("/power", { on: false }).then(poll);
-$("power-on").onclick = () => post("/power", { on: true }).then(poll);
+async function action(path, body, okText) {
+  try {
+    await post(path, body);
+    setResult($("action-result"), okText, false);
+  } catch (e) {
+    setResult($("action-result"), e.message, true);
+  }
+  poll();
+}
+$("show-clock").onclick = () => action("/clock", {}, "Clock shown.");
+$("clear").onclick = () => action("/clear", {}, "Screen cleared.");
+$("power-off").onclick = () => action("/power", { on: false }, "Display off.");
+$("power-on").onclick = () => action("/power", { on: true }, "Display on.");
 
 $("selfie").onclick = async () => {
   const btn = $("selfie");
@@ -519,6 +653,29 @@ document.querySelectorAll("[data-noc]").forEach(b => b.onclick = async () => {
   try { await post("/remote/noc", { action: b.dataset.noc }); } catch (e) { setResult($("notify-result"), e.message, true); }
   poll();
 });
+
+$("ss-start").onclick = async () => {
+  const btn = $("ss-start");
+  btn.disabled = true; btn.textContent = "Starting";
+  try {
+    const res = await post("/screensaver/start", { mode: $("ss-mode").value, fps: Number($("ss-fps").value) || 8 });
+    setResult($("ss-result"), "Started " + ((res.screensaver && res.screensaver.mode) || $("ss-mode").value) + ".", false);
+  } catch (e) {
+    setResult($("ss-result"), e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "Start screensaver";
+    poll();
+  }
+};
+$("ss-stop").onclick = async () => {
+  try {
+    await post("/screensaver/stop", {});
+    setResult($("ss-result"), "Screensaver stopped.", false);
+  } catch (e) {
+    setResult($("ss-result"), e.message, true);
+  }
+  poll();
+};
 
 $("snake-new").onclick = async () => { try { await post("/game/snake/new", {}); } catch (e) { setResult($("notify-result"), e.message, true); } poll(); };
 $("snake-stop").onclick = () => post("/game/snake/stop", {}).then(poll);

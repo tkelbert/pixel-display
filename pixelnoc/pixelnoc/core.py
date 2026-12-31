@@ -22,7 +22,7 @@ BRIDGE_URL = os.environ.get("PIXELBRIDGE_URL", "http://127.0.0.1:8787").rstrip("
 CONTROL_HOST = os.environ.get("PIXELNOC_HOST", "127.0.0.1")
 CONTROL_PORT = int(os.environ.get("PIXELNOC_PORT", "8792"))
 PAGE_SECONDS = float(os.environ.get("PIXELNOC_PAGE_SECONDS", "5"))
-REFRESH_SECONDS = float(os.environ.get("PIXELNOC_REFRESH_SECONDS", "50"))
+REFRESH_SECONDS = float(os.environ.get("PIXELNOC_REFRESH_SECONDS", "70"))
 YIELD_SECONDS = float(os.environ.get("PIXELNOC_YIELD_SECONDS", "15"))
 WEATHER_TTL = float(os.environ.get("PIXELNOC_WEATHER_TTL", "900"))
 TICK_SECONDS = 1.0
@@ -56,6 +56,9 @@ GITHUB_STATE = Path(os.environ.get("PIXELNOC_GITHUB_STATE", os.path.expanduser("
 EMAIL_ALERT_ENABLE = os.environ.get("PIXELNOC_EMAIL_ALERT", "1").strip().lower() not in ("0", "false", "no", "off", "")
 EMAIL_ALERT_POLL = float(os.environ.get("PIXELNOC_EMAIL_ALERT_POLL", "60"))
 EMAIL_STATE = Path(os.environ.get("PIXELNOC_EMAIL_STATE", os.path.expanduser("~/pixelnoc/email_seen.json")))
+
+AI_USAGE_ENABLE = os.environ.get("PIXELNOC_AI_USAGE_ENABLE", "1").strip().lower() not in ("0", "false", "no", "off", "")
+AI_USAGE_POLL = float(os.environ.get("PIXELNOC_AI_USAGE_POLL", "60"))
 
 
 class NocDaemon:
@@ -102,6 +105,8 @@ class NocDaemon:
         self.email_alert_last: dict[str, Any] | None = None
         self.auto_brightness_enabled = AUTO_BRIGHTNESS
         self.music_enabled = MUSIC_ENABLE
+        self.last_ai_usage: dict[str, Any] | None = None
+        self._next_ai_usage_poll = 0.0
 
     # -- pixelbridge http (blocking helpers) -----------------------------
     @staticmethod
@@ -458,12 +463,19 @@ class NocDaemon:
             log.info("brightness -> %d (%s; %s, luma %.0f, motion age %s)",
                      value, target, reason, luma, "never" if age is None else f"{age:.0f}s")
 
+    async def _ai_usage_tick(self, now: float) -> None:
+        if not AI_USAGE_ENABLE or now < self._next_ai_usage_poll:
+            return
+        self._next_ai_usage_poll = now + AI_USAGE_POLL
+        self.last_ai_usage = await asyncio.to_thread(self.collector.ai_usage)
+
     # -- loop -------------------------------------------------------------
     async def step(self) -> None:
         if self.paused or self.current_notif is not None:
             pass  # paused still checks nothing; notifications need timing below
         now = time.time()
 
+        await self._ai_usage_tick(now)
         if not ALERT_DISABLE and ALERT_MINUTES > 0 and now >= self._next_alert_check:
             self._next_alert_check = now + 15.0
             await self._check_alerts(now)
@@ -525,10 +537,14 @@ class NocDaemon:
             self.last_email = email
             self.last_calendar = cal
             self.last_sensors = sensors
+            usage = self.last_ai_usage
+            if usage is None:
+                usage = await asyncio.to_thread(self.collector.ai_usage)
+                self.last_ai_usage = usage
             try:
                 gif = await asyncio.to_thread(
                     render.build_dashboard_gif, dt.datetime.now(), stats, weather, PAGE_SECONDS,
-                    llm, email, cal, sensors,
+                    llm, email, cal, sensors, usage,
                 )
             except Exception as exc:
                 self.last_error = f"render failed: {exc}"
@@ -574,6 +590,7 @@ class NocDaemon:
             "email": self.last_email,
             "calendar": self.last_calendar,
             "sensors": self.last_sensors,
+            "ai_usage": self.last_ai_usage,
             "calendar_alerts": {
                 "enabled": not ALERT_DISABLE and ALERT_MINUTES > 0,
                 "minutes": ALERT_MINUTES,

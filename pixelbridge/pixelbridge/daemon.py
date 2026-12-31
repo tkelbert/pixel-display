@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -26,12 +27,13 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from idotmatrix import IDotMatrixClient, ScreenSize
+from idotmatrix.connection_manager import UploadError
 from idotmatrix.modules.clock import ClockStyle
 from idotmatrix.modules.effect import EffectStyle
 from idotmatrix.modules.text import TextColorMode, TextMode
 from idotmatrix.util.image_utils import ResizeMode
 
-from . import preview
+from . import preview, screensaver as screensaver_mod
 from .game import SnakeGame
 from .util import DEFAULT_HOST, DEFAULT_MAC, DEFAULT_PORT, parse_color, resolve_enum
 
@@ -46,6 +48,13 @@ NOTIFY_DEFAULT_COLOR = os.environ.get("PIXELBRIDGE_NOTIFY_COLOR", "#00e0ff")
 SELFIE_CMD = os.environ.get("PIXELBRIDGE_SELFIE_CMD", str(Path.home() / "pixelcam" / "pixelcam"))
 SELFIE_HOLD = int(os.environ.get("PIXELBRIDGE_SELFIE_HOLD", "180"))
 NOTIFY_HISTORY_MAX = 20
+SCREENSAVER_DEFAULT_FPS = int(os.environ.get("PIXELBRIDGE_SCREENSAVER_FPS", "8"))
+SCREENSAVER_DEFAULT_CYCLE = float(os.environ.get("PIXELBRIDGE_SCREENSAVER_CYCLE", "20"))
+SCREENSAVER_LOOP_SECONDS = float(os.environ.get("PIXELBRIDGE_SCREENSAVER_SECONDS", "4"))
+# The display firmware can get stuck rejecting all image/GIF uploads (notification
+# 05 00 0x 00 00) while normal commands keep working. A BLE reset command clears it.
+AUTO_RESET_ON_UPLOAD_ERROR = os.environ.get("PIXELBRIDGE_AUTO_RESET", "1").strip().lower() not in ("0", "false", "no", "off")
+AUTO_RESET_COOLDOWN_SECONDS = float(os.environ.get("PIXELBRIDGE_AUTO_RESET_COOLDOWN", "60"))
 
 TEXT_MODE_ALIASES = {
     "fixed": "replace",
@@ -75,6 +84,9 @@ class Bridge:
         self.last_external_ts: float = 0.0
         self.external_hold_until: float = 0.0
         self.last_noc_ts: float = 0.0
+        # automatic recovery from a stuck device upload handler
+        self.last_reset_ts: float | None = None
+        self.reset_count: int = 0
         # notification hub
         self.notify_queue: list[dict[str, Any]] = []
         self.notify_current: dict[str, Any] | None = None
@@ -87,6 +99,14 @@ class Bridge:
         # snake game
         self.snake: SnakeGame | None = None
         self.snake_last_activity: float = 0.0
+        # generative screensaver / pixel-art animation
+        self.screensaver: dict[str, Any] = {
+            "active": False, "mode": None, "fps": 8, "started": None,
+            "frames": 0, "uploads": 0, "last_frame_ts": None, "error": None,
+            "cycle_seconds": 0.0, "next_cycle_ts": None, "cycles": 0,
+            "loop_seconds": SCREENSAVER_LOOP_SECONDS, "prev_hold_until": 0.0,
+        }
+        self.screensaver_task: asyncio.Task | None = None
 
     # -- persistent slot metadata + thumbnails -----------------------------
     @staticmethod
@@ -179,8 +199,40 @@ class Bridge:
             self.connected = False
         return await self._new_client()
 
+    async def _reset_device(self, reason: str) -> bool:
+        """Send the firmware reset command over BLE. Caller holds self.lock."""
+        try:
+            client = await self.ensure()
+            await client.common.reset()
+        except Exception as exc:
+            log.warning("automatic device reset failed: %s", exc)
+            try:
+                if self.client is not None:
+                    await self.client.disconnect()
+            except Exception:
+                pass
+            self.client = None
+            self.connected = False
+            return False
+        self.reset_count += 1
+        self.last_reset_ts = time.time()
+        log.warning("sent automatic device reset (%s)", reason)
+        # The reset reboots the display; pause briefly, then connect fresh on retry.
+        await asyncio.sleep(1.5)
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        self.client = None
+        self.connected = False
+        return True
+
     async def run(self, operation: Callable[[IDotMatrixClient], Any]) -> Any:
-        """Run an operation with one reconnect retry, serialized under the BLE lock."""
+        """Run an operation with one reconnect retry, serialized under the BLE lock.
+
+        If a media upload is rejected by the device, try the firmware reset command
+        before retrying (rate-limited by AUTO_RESET_COOLDOWN_SECONDS).
+        """
         async with self.lock:
             last_exc: Exception | None = None
             for attempt in (1, 2):
@@ -203,6 +255,10 @@ class Bridge:
                         pass
                     self.client = None
                     if attempt == 1:
+                        if AUTO_RESET_ON_UPLOAD_ERROR and isinstance(exc, UploadError):
+                            now = time.time()
+                            if self.last_reset_ts is None or now - self.last_reset_ts >= AUTO_RESET_COOLDOWN_SECONDS:
+                                await self._reset_device("device rejected media upload")
                         await asyncio.sleep(0.4)
             assert last_exc is not None
             raise last_exc
@@ -219,6 +275,116 @@ class Bridge:
 
 
 bridge = Bridge()
+
+
+# ---------------------------------------------------------------------------
+# generative screensaver
+# ---------------------------------------------------------------------------
+
+def _screensaver_snapshot() -> dict[str, Any]:
+    st = dict(bridge.screensaver)
+    st["modes"] = screensaver_mod.modes_info()
+    now = time.time()
+    st["age_s"] = round(max(0.0, now - float(st["started"])), 1) if st.get("started") else None
+    return st
+
+
+def stop_screensaver(clear_hold: bool = True) -> dict[str, Any]:
+    state = bridge.screensaver
+    was_active = bool(state.get("active"))
+    state["active"] = False
+    state["mode"] = None
+    state["next_cycle_ts"] = None
+    # Never cancel the worker mid-BLE-upload: let the in-flight frame finish, then
+    # the worker exits because active is False / screensaver_task no longer matches it.
+    bridge.screensaver_task = None
+    if was_active:
+        if clear_hold:
+            bridge.external_hold_until = float(state.get("prev_hold_until") or 0.0)
+        bridge.last_external_ts = time.time()
+    state["prev_hold_until"] = 0.0
+    return _screensaver_snapshot()
+
+
+async def _screensaver_worker(initial_mode: str, fps: int, cycle_seconds: float,
+                              seed: int | None) -> None:
+    """Render a looping GIF, upload it once, and let the display play it natively.
+
+    Streaming one BLE upload per animation frame overwhelms the display firmware
+    (it eventually rejects uploads and force-reconnects). A native looping GIF
+    animates smoothly with a single upload and zero ongoing BLE traffic.
+    """
+    state = bridge.screensaver
+    rng = random.Random(seed)
+    names = screensaver_mod.mode_names()
+    if initial_mode in ("random", "cycle"):
+        current = rng.choice(names)
+    else:
+        current = initial_mode
+    started = time.time()
+    state["mode"] = current
+    state["started"] = started
+    state["frames"] = 0
+    state["uploads"] = 0
+    state["error"] = None
+    state["cycles"] = 0
+    state["loop_seconds"] = SCREENSAVER_LOOP_SECONDS
+    state["next_cycle_ts"] = (started + cycle_seconds) if cycle_seconds > 0 else None
+    try:
+        while state.get("active") and bridge.screensaver_task is asyncio.current_task():
+            try:
+                gif, n_frames = await asyncio.to_thread(
+                    screensaver_mod.build_gif_data, current, fps, SCREENSAVER_LOOP_SECONDS,
+                    rng.randrange(1 << 30),
+                )
+                if not (state.get("active") and bridge.screensaver_task is asyncio.current_task()):
+                    break
+                await bridge.run(lambda c, data=gif: c.gif.upload_gif_data(data))
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                state["error"] = f"{type(exc).__name__}: {exc}"
+                log.warning("screensaver upload failed (%s): %s", current, exc)
+                # Do not loop/reconnect forever: stop cleanly and surface the error.
+                state["active"] = False
+                state["mode"] = None
+                state["next_cycle_ts"] = None
+                bridge.screensaver_task = None
+                bridge.external_hold_until = float(state.get("prev_hold_until") or 0.0)
+                state["prev_hold_until"] = 0.0
+                bridge.last_external_ts = time.time()
+                return
+            if not (state.get("active") and bridge.screensaver_task is asyncio.current_task()):
+                break
+            try:
+                from PIL import Image as PILImage
+                im = PILImage.open(io.BytesIO(gif))
+                im.seek(0)
+                preview.set_image(im.convert("RGB"), "screensaver", "screensaver", current)
+            except Exception:
+                pass
+            state["frames"] = n_frames
+            state["uploads"] = int(state.get("uploads") or 0) + 1
+            state["last_frame_ts"] = time.time()
+            state["error"] = None
+            # Keep the display held away from NOC/pet while the screensaver is active.
+            bridge.external_hold_until = max(bridge.external_hold_until, time.time() + 30 * 86400.0)
+            if cycle_seconds <= 0:
+                break  # GIF now loops on the display indefinitely until stopped
+            # Wait for the next rotation slot, staying responsive to stop requests.
+            while state.get("active") and bridge.screensaver_task is asyncio.current_task():
+                now = time.time()
+                next_at = float(state.get("next_cycle_ts") or 0.0)
+                if now >= next_at:
+                    choices = [n for n in names if n != current] or names
+                    current = rng.choice(choices)
+                    state["mode"] = current
+                    state["cycles"] = int(state.get("cycles") or 0) + 1
+                    state["next_cycle_ts"] = now + cycle_seconds
+                    break
+                await asyncio.sleep(min(1.0, max(0.05, next_at - now)))
+    except asyncio.CancelledError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -244,8 +410,11 @@ def _req_int(body: dict[str, Any], key: str, default: int | None = None,
     return val
 
 
-def _req_bool(body: dict[str, Any], key: str, default: bool | None = None) -> bool | None:
+def _req_bool(body: dict[str, Any], key: str, default: bool | None = None,
+              required: bool = False) -> bool | None:
     if key not in body or body[key] is None:
+        if required:
+            raise ValueError(f"missing required field: {key}")
         return default
     val = body[key]
     if isinstance(val, bool):
@@ -294,6 +463,9 @@ def _image_thumb_b64(raw: bytes) -> str | None:
         return None
 
 
+_SCREENSAVER_KEEP_PATHS = {"/screensaver/start", "/screensaver/stop", "/brightness", "/hold"}
+
+
 def json_endpoint(fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]):
     async def handler(request: Request) -> JSONResponse:
         try:
@@ -308,6 +480,11 @@ def json_endpoint(fn: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]):
                     if not isinstance(body, dict):
                         return JSONResponse({"ok": False, "error": "JSON body must be an object"}, status_code=400)
                 src = body.get("source")
+                # Any manual command (except brightness/hold and NOC/pet pushes) ends a running screensaver.
+                if (bridge.screensaver.get("active")
+                        and request.url.path not in _SCREENSAVER_KEEP_PATHS
+                        and src not in ("pixelnoc", "pixelpet")):
+                    stop_screensaver()
                 now_ts = time.time()
                 if src == "pixelnoc":
                     bridge.last_noc_ts = now_ts
@@ -358,9 +535,16 @@ async def ep_status(body: dict[str, Any]) -> dict[str, Any]:
         "info": bridge.info,
         "brightness": bridge.brightness,
         "last_error": bridge.last_error,
+        "auto_reset": {
+            "enabled": AUTO_RESET_ON_UPLOAD_ERROR,
+            "cooldown_s": AUTO_RESET_COOLDOWN_SECONDS,
+            "count": bridge.reset_count,
+            "last_reset_ts": bridge.last_reset_ts,
+        },
         "notify_queue": [i["text"] for i in bridge.notify_queue],
         "notify_current": bridge.notify_current["text"] if bridge.notify_current else None,
         "snake": bridge.snake.state() if bridge.snake else None,
+        "screensaver": _screensaver_snapshot(),
     }
 
 
@@ -942,6 +1126,55 @@ async def ep_snake_stop(body: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# screensaver / generative art
+# ---------------------------------------------------------------------------
+
+async def ep_screensaver_get(body: dict[str, Any]) -> dict[str, Any]:
+    return {"screensaver": _screensaver_snapshot()}
+
+
+async def ep_screensaver_start(body: dict[str, Any]) -> dict[str, Any]:
+    mode = str(body.get("mode") or "random").strip().lower()
+    if mode not in ("random", "cycle") and mode not in screensaver_mod.MODE_CLASSES:
+        raise ValueError("unknown screensaver mode: " + mode + " (choose from random, cycle, "
+                         + ", ".join(screensaver_mod.mode_names()) + ")")
+    fps = _req_int(body, "fps", SCREENSAVER_DEFAULT_FPS, lo=1, hi=15)
+    assert fps is not None
+    if body.get("cycle_seconds") is not None:
+        try:
+            cycle = float(body["cycle_seconds"])
+        except (TypeError, ValueError):
+            raise ValueError("cycle_seconds must be a number") from None
+    else:
+        cycle = SCREENSAVER_DEFAULT_CYCLE if mode == "cycle" else 0.0
+    cycle = max(0.0, min(3600.0, cycle))
+    seed_raw = body.get("seed")
+    try:
+        seed = None if seed_raw is None else int(seed_raw)
+    except (TypeError, ValueError):
+        raise ValueError("seed must be an integer") from None
+    stop_screensaver()
+    state = bridge.screensaver
+    state.update({
+        "active": True, "mode": None, "fps": fps, "started": time.time(),
+        "frames": 0, "last_frame_ts": None, "error": None,
+        "cycle_seconds": cycle, "next_cycle_ts": None, "cycles": 0,
+        "prev_hold_until": bridge.external_hold_until,
+    })
+    now = time.time()
+    bridge.external_hold_until = max(bridge.external_hold_until, now + 300.0)
+    bridge.last_external_ts = now
+    bridge.snake = None
+    bridge.screensaver_task = asyncio.create_task(_screensaver_worker(mode, fps, cycle, seed))
+    await asyncio.sleep(0)
+    return {"screensaver": _screensaver_snapshot()}
+
+
+async def ep_screensaver_stop(body: dict[str, Any]) -> dict[str, Any]:
+    return {"stopped": True, "screensaver": stop_screensaver()}
+
+
+# ---------------------------------------------------------------------------
 # remote control aggregation
 # ---------------------------------------------------------------------------
 
@@ -984,6 +1217,7 @@ async def ep_remote_status(body: dict[str, Any]) -> dict[str, Any]:
         "preview": preview.state(),
         "slots": {str(k): v for k, v in sorted(bridge.slots.items())},
         "snake": bridge.snake.state() if bridge.snake else None,
+        "screensaver": _screensaver_snapshot(),
         "pet_ok": bool(pet.get("ok")),
         "pet": pet.get("pet") if pet.get("ok") else None,
         "pet_state": pet.get("displayed_state") if pet.get("ok") else None,
@@ -1113,6 +1347,9 @@ ENDPOINTS: dict[str, tuple[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
     "/game/snake/new": (ep_snake_new, "POST"),
     "/game/snake/step": (ep_snake_step, "POST"),
     "/game/snake/stop": (ep_snake_stop, "POST"),
+    "/screensaver": (ep_screensaver_get, "GET"),
+    "/screensaver/start": (ep_screensaver_start, "POST"),
+    "/screensaver/stop": (ep_screensaver_stop, "POST"),
     "/remote/status": (ep_remote_status, "GET"),
     "/remote/pet": (ep_remote_pet, "POST"),
     "/remote/noc": (ep_remote_noc, "POST"),

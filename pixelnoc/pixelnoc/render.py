@@ -411,6 +411,80 @@ def render_sensors(sens: dict[str, Any] | None) -> Image.Image:
     return im
 
 
+def _fmt_tokens_compact(count: Any) -> str:
+    try:
+        n = int(count or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n >= 1_000_000:
+        if n >= 10_000_000:
+            return f"{round(n / 1_000_000)}M"
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1000:
+        if n >= 100_000:
+            return f"{round(n / 1000)}K"
+        return f"{n / 1000:.1f}K"
+    return str(n)
+
+
+def _fmt_money_compact(value: Any) -> str:
+    try:
+        v = float(value or 0.0)
+    except (TypeError, ValueError):
+        v = 0.0
+    if v >= 1_000_000:
+        return f"{v / 1_000_000:.1f}M"
+    if v >= 100_000:
+        return f"{round(v / 1000)}K"
+    if v >= 1000:
+        return f"{v / 1000:.1f}K"
+    if v >= 100:
+        return f"{round(v):d}"
+    if v >= 10:
+        return f"{v:.1f}"
+    return f"{v:.2f}"
+
+
+USAGE_COLORS: dict[str, tuple[int, int, int]] = {
+    "claude": (245, 158, 11),
+    "antigravity": (56, 189, 248),
+    "openai": (16, 163, 127),
+    "deepseek": (129, 140, 248),
+}
+
+
+def render_ai_usage(provider: dict[str, Any]) -> Image.Image:
+    """One AI plan page: name, 5h tokens + usage bar, 7d tokens, est. value or balance."""
+    im = canvas()
+    pid = str(provider.get("id") or "")
+    color = USAGE_COLORS.get(pid, CYAN)
+    short = str(provider.get("short") or pid.upper() or "AI")[:8]
+    draw_text(im, 16, 1, short, color, F3, "center")
+    w5 = provider.get("window_5h") if isinstance(provider.get("window_5h"), dict) else {}
+    wk = provider.get("window_7d") if isinstance(provider.get("window_7d"), dict) else {}
+    draw_text(im, 1, 8, "5H", DIM, F3)
+    draw_text(im, 31, 8, _fmt_tokens_compact(w5.get("tokens")), WHITE, F3, "right")
+    try:
+        ratio = float(provider.get("used_ratio"))
+    except (TypeError, ValueError):
+        ratio = 0.0
+    ratio = max(0.0, min(1.0, ratio))
+    draw_bar(im, 1, 15, 30, 4, ratio, color)
+    draw_text(im, 1, 21, "7D", DIM, F3)
+    draw_text(im, 31, 21, _fmt_tokens_compact(wk.get("tokens")), SOFT, F3, "right")
+    bal = provider.get("balance") if isinstance(provider.get("balance"), dict) else None
+    if bal and bal.get("total") is not None:
+        label = "BAL " + _fmt_money_compact(bal.get("total"))
+        lcolor = SOFT
+    else:
+        label = "VAL " + _fmt_money_compact(wk.get("cost_usd"))
+        lcolor = SOFT
+    if text_width(label) > 32:
+        label = label[:10]
+    draw_text(im, 16, 27, label, lcolor, F3, "center")
+    return im
+
+
 # ---------------------------------------------------------------------------
 # Dashboard GIF
 # ---------------------------------------------------------------------------
@@ -420,8 +494,9 @@ def build_dashboard_gif(now: dt.datetime, stats: dict[str, Any],
                         llm: dict[str, Any] | None = None,
                         email: dict[str, Any] | None = None,
                         calendar: dict[str, Any] | None = None,
-                        sensors: dict[str, Any] | None = None) -> bytes:
-    """All NOC pages as one looping GIF: clock, system, weather, host, LLM, mail, calendar, room."""
+                        sensors: dict[str, Any] | None = None,
+                        ai_usage: dict[str, Any] | None = None) -> bytes:
+    """All NOC pages as one looping GIF: clock, system, weather, host, LLM, mail, calendar, room, AI usage."""
     frames: list[tuple[Image.Image, int]] = []
     n_clock = max(2, int(round(page_seconds)))
     for i in range(n_clock):
@@ -438,6 +513,12 @@ def build_dashboard_gif(now: dt.datetime, stats: dict[str, Any],
     frames.append((render_email(email), rest_ms))
     frames.append((render_calendar(calendar), rest_ms))
     frames.append((render_sensors(sensors), rest_ms))
+    if isinstance(ai_usage, dict) and ai_usage.get("ok"):
+        providers = ai_usage.get("providers") if isinstance(ai_usage.get("providers"), dict) else {}
+        for pid in ("claude", "antigravity", "openai", "deepseek"):
+            p = providers.get(pid)
+            if isinstance(p, dict):
+                frames.append((render_ai_usage(p), rest_ms))
 
     gif_frames = [im.quantize(colors=64, method=Image.Quantize.MEDIANCUT) for im, _ in frames]
     durations = [d for _, d in frames]
@@ -459,6 +540,17 @@ def preview_sheet(path: str, now: dt.datetime | None = None) -> None:
     cal = {"ok": True, "configured": True,
            "event": {"summary": "Standup meeting", "start_ts": now.timestamp() + 1500, "ongoing": False}}
     sens = {"ok": True, "luma": 48.0, "level": "dim", "presence": "motion"}
+    usage = {
+        "claude": {"id": "claude", "short": "CLAUDE", "used_ratio": 0.35,
+                   "window_5h": {"tokens": 4200}, "window_7d": {"tokens": 978975, "cost_usd": 0.64}},
+        "antigravity": {"id": "antigravity", "short": "ANTIG", "used_ratio": 0.72,
+                        "window_5h": {"tokens": 120000}, "window_7d": {"tokens": 2100000, "cost_usd": 5.10}},
+        "openai": {"id": "openai", "short": "OPENAI", "used_ratio": 0.37,
+                   "window_5h": {"tokens": 230000}, "window_7d": {"tokens": 1800000, "cost_usd": 4.20}},
+        "deepseek": {"id": "deepseek", "short": "DEEPSEEK", "used_ratio": 0.12,
+                     "window_5h": {"tokens": 8000}, "window_7d": {"tokens": 45000, "cost_usd": 0.21},
+                     "balance": {"total": 24.71}},
+    }
     pages = [
         render_clock(now, True),
         render_clock(now, False),
@@ -469,6 +561,10 @@ def preview_sheet(path: str, now: dt.datetime | None = None) -> None:
         render_email(em),
         render_calendar(cal),
         render_sensors(sens),
+        render_ai_usage(usage["claude"]),
+        render_ai_usage(usage["antigravity"]),
+        render_ai_usage(usage["openai"]),
+        render_ai_usage(usage["deepseek"]),
     ]
     cell = 32 * 5
     sheet = Image.new("RGB", (cell * len(pages), cell), (10, 10, 14))

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import array
 import datetime as dt
 import email
 import email.header
 import glob
 import imaplib
 import json
+import math
 import os
 import re
 import subprocess
@@ -22,7 +24,7 @@ DEFAULT_LLM_URL = "http://127.0.0.1:8096"
 class Collector:
     def __init__(self, weather_ttl: float = 900.0, llm_ttl: float = 15.0,
                  email_ttl: float = 180.0, calendar_ttl: float = 60.0,
-                 sensors_ttl: float = 4.0):
+                 sensors_ttl: float = 4.0, ai_usage_ttl: float = 60.0):
         self._prev_idle, self._prev_total = self._cpu_times()
         self._last_cpu = 0.0
         self.weather_ttl = weather_ttl
@@ -42,6 +44,9 @@ class Collector:
         self._sensors_ts = 0.0
         self._sensor_prev: bytes | None = None
         self._last_motion_ts = 0.0
+        self.ai_usage_ttl = ai_usage_ttl
+        self._ai_usage: dict[str, Any] | None = None
+        self._ai_usage_ts = 0.0
 
     @staticmethod
     def _cpu_times() -> tuple[int, int]:
@@ -593,23 +598,102 @@ class Collector:
             out["error"] = f"{type(exc).__name__}: {exc}"
         return out
 
+    # ---- AI subscription usage (local ai-usage CLI) ------------------------
+    def ai_usage(self, force: bool = False) -> dict[str, Any]:
+        now = time.time()
+        if not force and self._ai_usage is not None and (now - self._ai_usage_ts) < self.ai_usage_ttl:
+            return self._ai_usage
+        from .usage import collect_ai_usage
+        fresh = collect_ai_usage()
+        if fresh.get("ok") or self._ai_usage is None:
+            self._ai_usage = fresh
+        else:
+            stale = dict(self._ai_usage)
+            stale["error"] = fresh.get("error")
+            stale["stale"] = True
+            self._ai_usage = stale
+        self._ai_usage_ts = now
+        return self._ai_usage
+
     # ---- desktop music detection (PipeWire/PulseAudio sink inputs) --------
+    @staticmethod
+    def _sink_monitors() -> dict[str, str]:
+        """Map sink id -> monitor source name from pactl."""
+        try:
+            res = subprocess.run(["pactl", "list", "short", "sinks"],
+                                 capture_output=True, text=True, timeout=3)
+            out: dict[str, str] = {}
+            for line in res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 2:
+                    out[parts[0]] = parts[1] + ".monitor"
+            return out
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _monitor_rms(monitor: str, seconds: float = 0.4) -> float | None:
+        """RMS of the monitor source (s16le mono 8 kHz); None if measurement failed."""
+        try:
+            res = subprocess.run(
+                ["timeout", str(seconds), "parec", "--device", monitor,
+                 "--format", "s16le", "--rate", "8000", "--channels", "1",
+                 "--latency-msec", "100"],
+                capture_output=True, timeout=seconds + 1.5,
+            )
+            raw = res.stdout
+            if len(raw) < 2:
+                return None
+            samples = array.array("h")
+            samples.frombytes(raw[: len(raw) // 2 * 2])
+            if not samples:
+                return None
+            return math.sqrt(sum(s * s for s in samples) / len(samples))
+        except Exception:
+            return None
+
     def music(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"playing": False, "app": "", "title": "", "error": None}
+        out: dict[str, Any] = {"playing": False, "app": "", "title": "",
+                               "silent": False, "level": None, "error": None}
         try:
             res = subprocess.run(["pactl", "list", "sink-inputs"], capture_output=True, text=True, timeout=3)
             if res.returncode != 0:
                 out["error"] = (res.stderr or "").strip()[:140] or f"pactl rc={res.returncode}"
                 return out
+            active: list[tuple[str, str, str]] = []
             for block in res.stdout.split("Sink Input #")[1:]:
                 if "Corked: no" not in block:
                     continue
                 app = re.search(r'application\.name = "([^"]*)"', block)
                 title = re.search(r'(?:media\.name|media\.title) = "([^"]*)"', block)
-                out["playing"] = True
-                out["app"] = app.group(1) if app else ""
-                out["title"] = title.group(1) if title else ""
-                break
+                sink = re.search(r"^\s*Sink:\s*(\d+)", block, re.MULTILINE)
+                active.append((sink.group(1) if sink else "",
+                               app.group(1) if app else "",
+                               title.group(1) if title else ""))
+            if not active:
+                return out
+            monitors = self._sink_monitors()
+            # Measure actual signal level: an idle sink-input (e.g. fluidsynth.service
+            # keeping an uncorked ALSA stream open) is uncorked but emits pure silence.
+            seen: set[str] = set()
+            for sink_id, app, title in active:
+                monitor = monitors.get(sink_id) or monitors.get("")
+                if monitor and monitor in seen:
+                    continue
+                rms = self._monitor_rms(monitor) if monitor else None
+                if rms is None:
+                    # Cannot sample the monitor: fall back to the old uncorked heuristic.
+                    out.update({"playing": True, "app": app, "title": title})
+                    return out
+                if monitor:
+                    seen.add(monitor)
+                out["level"] = round(rms, 1)
+                if rms > 40.0:
+                    out.update({"playing": True, "app": app, "title": title})
+                    return out
+            out["app"], out["title"] = active[0][1], active[0][2]
+            out["silent"] = True
+            return out
         except FileNotFoundError:
             out["error"] = "pactl not installed"
         except Exception as exc:

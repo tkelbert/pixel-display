@@ -27,6 +27,9 @@ systemctl --user restart pixelbridge
 
 Environment variables: `PIXELBRIDGE_MAC` (default `90:40:0A:DB:D7:B8`),
 `PIXELBRIDGE_URL` (default `http://127.0.0.1:8787`), `PIXELBRIDGE_PORT` (default `8787`).
+`PIXELBRIDGE_AUTO_RESET` (default on) sends the device's BLE firmware reset command
+automatically when a media upload is rejected, then retries the upload; it is
+rate-limited to once per `PIXELBRIDGE_AUTO_RESET_COOLDOWN` seconds (default 60).
 
 ## CLI examples
 
@@ -75,7 +78,8 @@ Errors: HTTP 4xx/5xx with `{"ok": false, "error": "..."}`. Success: `{"ok": true
 `~/pixelbridge/.venv/bin/pixelbridge-mcp` (same as `pixelbridge mcp`) runs an MCP stdio
 server exposing tools: `pixelbridge_status`, `display_text`, `show_color`, `clear_display`,
 `set_brightness`, `set_power`, `rotate_display`, `show_clock`, `start_countdown`,
-`show_score`, `show_effect`, `show_image`, `show_raw_frame`.
+`show_score`, `show_effect`, `show_image`, `show_raw_frame`, `list_screensavers`,
+`start_screensaver`, `stop_screensaver`.
 
 OpenCode / Claude MCP config example:
 
@@ -118,10 +122,23 @@ $PB snake new
 $PB snake step --dir right
 $PB snake state
 $PB snake stop
+$PB screensaver starfield                      # generative pixel-art animation
+$PB screensaver cycle --fps 6                  # rotate through all modes
+$PB screensaver stop / $PB screensaver list
 ```
 
+Screensaver modes: `starfield`, `matrix`, `fire`, `plasma`, `aurora`, `dvd` (bouncing
+PIX logo), `fireworks`, `ripples`, plus `random` and `cycle`. The daemon renders a
+4-second looping 32×32 GIF server-side and uploads it once — the display then plays it
+natively at the requested `fps` (1–15, default 8) with no ongoing BLE traffic. `cycle`
+uploads a fresh mode every `cycle_seconds` (default 20). The remote UI includes a
+screensaver picker/start/stop section. A running screensaver holds the display away from
+NOC/pet and stops automatically when another manual command or notification arrives;
+if an upload fails, it stops cleanly and reports the error instead of reconnect-looping.
+
 Remote UI (`/remote`) is a PWA served with `/manifest.webmanifest`, `/sw.js` and
-`/static/icons/*`: it includes live preview, notification form + history, slot gallery
+`/static/icons/*`: it includes live preview, notification form + history, AI subscription
+usage cards (Claude Code / Antigravity / OpenAI Codex / DeepSeek from pixelnoc), slot gallery
 (thumbnails, upload + scale-to-32×32 in the browser, clear), alarm/eco editors,
 auto-brightness/music toggles, selfie button and snake D-pad. Slot metadata and thumbnails
 persist in `~/pixelbridge/.state/slots.json`. `POST /remote/selfie` runs
@@ -132,9 +149,10 @@ pushes it with a hold. `contrib/pixelagent` is the CLI agents/hooks use to send
 HTTP additions: `POST /notify` (`text`, `duration`, `priority` 1-10, `color`, `icon`),
 `POST /notify/clear`, `POST /hold` (`{"seconds":N}` or `{"clear":true}` — hold the display
 away from pet/NOC without drawing), `POST /alarm`, `POST /eco`, `POST /music`, `POST /graffiti`,
-`GET /slots`, `POST /slots/clear`, `GET/POST /game/snake*`, `GET /preview.png`,
-`GET /remote` (phone remote page), `GET /remote/status`, `POST /remote/pet`,
-`POST /remote/noc`. `GET /` redirects to `/remote`.
+`GET /slots`, `POST /slots/clear`, `GET/POST /game/snake*`, `GET /screensaver`,
+`POST /screensaver/start` (`mode`, `fps`, optional `cycle_seconds`, `seed`),
+`POST /screensaver/stop`, `GET /preview.png`, `GET /remote` (phone remote page),
+`GET /remote/status`, `POST /remote/pet`, `POST /remote/noc`. `GET /` redirects to `/remote`.
 
 The notification hub runs inside the daemon: it shows an optional icon (bell, mail, check,
 alert, heart, chat, info) for ~1.5 s then a scrolling message, holds Pixel Pet / Desk NOC
