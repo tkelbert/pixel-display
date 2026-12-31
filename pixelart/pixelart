@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""pixelart — generate 32x32 pixel art with local qwen-image and push it to the pixel display.
+
+Pieces:
+  1. qwen-image CLI (local Qwen-Image-2.1-Turbo/Omni on the iGPU) generates a source image.
+  2. This tool center-crops, resizes to 32x32, enhances and palette-quantizes it (pixel art look).
+  3. The PNG is pushed to the desktop's pixelbridge daemon over Personal Protocol (pp-cli),
+     with a --hold timer so the Pixel Pet doesn't immediately overwrite it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageEnhance
+
+HOME = Path.home()
+QWEN_IMAGE = Path(os.environ.get("QWEN_IMAGE_BIN", HOME / "code/qwen-image-2.1/qwen-image"))
+GALLERY = Path(os.environ.get("PIXELART_GALLERY", HOME / "Pictures/pixelart"))
+PP_CLI = os.environ.get("PP_CLI", str(HOME / ".local/bin/pp-cli"))
+PC_PEER = os.environ.get("PIXELART_PEER", "pp-desktop-ts")
+BRIDGE_BIN = os.environ.get("PIXELART_BRIDGE_BIN", "/home/theeverjew/pixelbridge/.venv/bin/pixelbridge")
+
+PROMPT_SUFFIX = (
+    ". Pixel art icon, 32x32 pixel art style, bold simple shapes, vivid saturated colors, "
+    "clean simple background, centered subject, high contrast, crisp edges, minimal detail, "
+    "no text, no watermark, no borders"
+)
+
+
+def slugify(text: str, max_len: int = 32) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
+    return (s[:max_len].strip("-") or "art")
+
+
+def generate_image(prompt: str, out_path: Path, model: str, seed: int, size: int,
+                   raw_prompt: bool = False, timeout: float = 540.0) -> None:
+    full_prompt = prompt if raw_prompt else prompt.rstrip(" .") + PROMPT_SUFFIX
+    cmd = [str(QWEN_IMAGE), "-W", str(size), "-H", str(size), "-s", str(seed),
+           "-m", model, "-o", str(out_path), full_prompt]
+    print(f"[pixelart] generating with qwen-image ({model}, {size}x{size}, seed {seed})...", flush=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if res.returncode != 0 or not out_path.is_file():
+        sys.stderr.write(res.stdout[-2000:] + "\n" + res.stderr[-2000:] + "\n")
+        raise SystemExit(f"qwen-image failed (rc={res.returncode})")
+
+
+def pixelize(src: Path, palette: int, dither: bool, saturate: float, contrast: float) -> Image.Image:
+    im = Image.open(src).convert("RGB")
+    # center crop to square
+    w, h = im.size
+    side = min(w, h)
+    left, top = (w - side) // 2, (h - side) // 2
+    im = im.crop((left, top, left + side, top + side))
+    # high-quality area downscale to 32x32
+    im = im.resize((32, 32), Image.Resampling.LANCZOS)
+    if saturate != 1.0:
+        im = ImageEnhance.Color(im).enhance(saturate)
+    if contrast != 1.0:
+        im = ImageEnhance.Contrast(im).enhance(contrast)
+    if palette > 0:
+        dither_mode = Image.Dither.FLOYDSTEINBERG if dither else Image.Dither.NONE
+        im = im.quantize(colors=palette, method=Image.Quantize.MEDIANCUT, dither=dither_mode).convert("RGB")
+    return im
+
+
+def push_to_display(png: Path, hold: int, slot: int | None, brightness: int | None) -> bool:
+    data = base64.b64encode(png.read_bytes()).decode()
+    remote = f"echo {data} | base64 -d > /tmp/pixelart_upload.png && {BRIDGE_BIN} image /tmp/pixelart_upload.png"
+    if slot is not None:
+        remote += f" --slot {slot}"
+    if hold > 0:
+        remote += f" --hold {hold}"
+    if brightness is not None:
+        remote += f" --colors 256"
+    print(f"[pixelart] pushing to display on {PC_PEER} (hold {hold}s)...", flush=True)
+    res = subprocess.run([PP_CLI, "run", "--peer", PC_PEER, "--", remote],
+                         capture_output=True, text=True, timeout=120)
+    if res.returncode != 0:
+        sys.stderr.write(res.stdout[-500:] + res.stderr[-1000:] + "\n")
+        return False
+    if brightness is not None:
+        bcmd = [PP_CLI, "run", "--peer", PC_PEER, "--",
+                f"{BRIDGE_BIN} brightness {brightness}"]
+        subprocess.run(bcmd, capture_output=True, text=True, timeout=30)
+    print(res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "[pixelart] pushed")
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="pixelart", description="AI pixel art (32x32) for the pixel display")
+    p.add_argument("prompt", nargs="?", help="what to draw")
+    p.add_argument("--from-image", metavar="PATH", help="skip generation: pixelize an existing image")
+    p.add_argument("--model", default="turbo", choices=["turbo", "omni"], help="qwen-image model (default turbo)")
+    p.add_argument("--seed", type=int, default=-1, help="qwen-image seed (-1 random, default)")
+    p.add_argument("--size", type=int, default=512, help="source image size (default 512)")
+    p.add_argument("--palette", type=int, default=24, help="palette colors for quantize (0 = keep all colors, default 24)")
+    p.add_argument("--dither", action=argparse.BooleanOptionalAction, default=False, help="Floyd-Steinberg dithering (default off)")
+    p.add_argument("--saturate", type=float, default=1.15, help="saturation boost factor (default 1.15)")
+    p.add_argument("--contrast", type=float, default=1.1, help="contrast boost factor (default 1.1)")
+    p.add_argument("--raw-prompt", action="store_true", help="do not append the pixel-art prompt suffix")
+    p.add_argument("--slot", type=int, help="store in persistent Device Assets slot 0-11")
+    p.add_argument("--hold", type=int, default=300, help="keep pixelpet paused N seconds (default 300; 0 = pet returns after 45s)")
+    p.add_argument("--brightness", type=int, default=None, help="optionally set display brightness 0-100")
+    p.add_argument("--no-push", action="store_true", help="only generate/pixelize locally, do not push to the display")
+    p.add_argument("--out-dir", default=str(GALLERY), help="gallery directory")
+    p.add_argument("--name", help="output name slug (default from prompt)")
+    p.add_argument("--keep-source", action="store_true", help="keep the full-size qwen-image source next to the art")
+    args = p.parse_args(argv)
+
+    if not args.from_image and not args.prompt:
+        p.error("provide a prompt (or --from-image PATH)")
+
+    out_dir = Path(args.out_dir).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = args.name or (slugify(args.prompt) if args.prompt else Path(args.from_image).stem[:32])
+    art_path = out_dir / f"art_{ts}_{base}.png"
+    preview_path = out_dir / f"preview_{ts}_{base}.png"
+    meta_path = out_dir / f"art_{ts}_{base}.json"
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="pixelart-"))
+    source_path: Path | None = None
+
+    try:
+        if args.from_image:
+            source_path = Path(args.from_image).expanduser()
+            if not source_path.is_file():
+                raise SystemExit(f"image not found: {source_path}")
+        else:
+            source_path = tmpdir / "source.png"
+            generate_image(args.prompt, source_path, args.model, args.seed, args.size,
+                           raw_prompt=args.raw_prompt)
+
+        art = pixelize(source_path, args.palette, args.dither, args.saturate, args.contrast)
+        art.save(art_path)
+        art.resize((512, 512), Image.Resampling.NEAREST).save(preview_path)
+        if args.keep_source and args.from_image is None:
+            keep = out_dir / f"source_{ts}_{base}.png"
+            keep.write_bytes(source_path.read_bytes())
+
+        meta: dict[str, Any] = {
+            "created": dt.datetime.now().isoformat(timespec="seconds"),
+            "prompt": args.prompt,
+            "name": base,
+            "art": str(art_path),
+            "preview": str(preview_path),
+            "model": None if args.from_image else args.model,
+            "seed": None if args.from_image else args.seed,
+            "source_size": args.size,
+            "palette": args.palette,
+            "dither": args.dither,
+            "from_image": args.from_image,
+            "slot": args.slot,
+            "hold": args.hold,
+            "pushed": False,
+        }
+
+        if not args.no_push:
+            meta["pushed"] = push_to_display(art_path, args.hold, args.slot, args.brightness)
+        meta_path.write_text(json.dumps(meta, indent=2))
+
+        print(f"[pixelart] art:     {art_path}")
+        print(f"[pixelart] preview: {preview_path}")
+        print(f"[pixelart] meta:    {meta_path}")
+        return 0
+    finally:
+        try:
+            import shutil
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

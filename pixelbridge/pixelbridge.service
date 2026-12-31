@@ -1,0 +1,14 @@
+[Unit]
+Description=PixelBridge - iDotMatrix BLE pixel display daemon
+After=bluetooth.target
+Wants=bluetooth.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/theeverjew/pixelbridge
+ExecStart=/home/theeverjew/pixelbridge/.venv/bin/pixelbridge serve --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,16 @@
+{
+  "created": "2026-12-30T16:23:39",
+  "prompt": "an orange cat astronaut floating in space",
+  "name": "an-orange-cat-astronaut-floating",
+  "art": "/home/boruto/Pictures/pixelart/art_20261230-162231_an-orange-cat-astronaut-floating.png",
+  "preview": "/home/boruto/Pictures/pixelart/preview_20261230-162231_an-orange-cat-astronaut-floating.png",
+  "model": "turbo",
+  "seed": 42,
+  "source_size": 512,
+  "palette": 20,
+  "dither": false,
+  "from_image": null,
+  "slot": null,
+  "hold": 300,
+  "pushed": true
+}

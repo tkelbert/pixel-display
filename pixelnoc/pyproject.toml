@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pixelnoc"
+version = "0.1.0"
+description = "Desk NOC dashboard for the iDotMatrix 32x32 pixel display via pixelbridge"
+requires-python = ">=3.12"
+dependencies = ["pillow>=10", "starlette", "uvicorn"]
+
+[project.scripts]
+pixelnoc = "pixelnoc.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pixelnoc*"]

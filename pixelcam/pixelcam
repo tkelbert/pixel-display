@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""pixelcam — live 32x32 pixel-cam mirror from a V4L2 camera (ESP32-S3 UVC) to the iDotMatrix display.
+
+Uses ffmpeg to capture and downscale the camera to 32x32 RGB24, applies gamma / auto-exposure
+and ordered (Bayer) dithering with a retro palette (color / gray / gameboy), and pushes each
+frame to the pixelbridge daemon over HTTP (which talks BLE to the display).
+
+Pure standard library + ffmpeg (no Python packages required).
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+from typing import Any
+
+W = H = 32
+N_PIX = W * H
+FRAME_BYTES = N_PIX * 3
+DEFAULT_BRIDGE = os.environ.get("PIXELBRIDGE_URL", "http://127.0.0.1:8787").rstrip("/")
+DEFAULT_DEVICE = os.environ.get("PIXELCAM_DEVICE", "/dev/video0")
+DEFAULT_PREVIEW_DIR = os.path.expanduser("~/Pictures/pixelcam")
+
+BAYER4 = [
+    [0, 8, 2, 10],
+    [12, 4, 14, 6],
+    [3, 11, 1, 9],
+    [15, 7, 13, 5],
+]
+# precompute normalized offsets in [-0.5, 0.5]
+BOFF = [[(BAYER4[y][x] + 0.5) / 16.0 - 0.5 for x in range(4)] for y in range(4)]
+
+GAMEBOY = [(15, 56, 15), (48, 98, 48), (139, 172, 15), (155, 188, 15)]
+MONO_GREEN = [(0, 0, 0), (0, 255, 136)]
+MONO_AMBER = [(8, 4, 0), (255, 176, 0)]
+
+
+def write_png(path: str, width: int, height: int, rgb: bytes) -> None:
+    """Minimal RGB PNG writer (stdlib only)."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + rgb[y * width * 3:(y + 1) * width * 3] for y in range(height))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def upscale_nearest(rgb: bytes, factor: int) -> bytes:
+    out = bytearray()
+    for y in range(H):
+        row = rgb[y * W * 3:(y + 1) * W * 3]
+        big = bytearray()
+        for x in range(W):
+            px = row[x * 3:x * 3 + 3]
+            big += px * factor
+        out += bytes(big) * factor
+    return bytes(out)
+
+
+class Processor:
+    def __init__(self, mode: str = "color", levels: int = 5, gamma: float = 1.8,
+                 auto: bool = True, target: float = 60.0, dither: bool = False,
+                 dither_strength: float = 0.6, gain: float | None = None):
+        self.mode = mode
+        self.levels = max(2, min(16, levels))
+        self.gamma = max(0.3, gamma)
+        self.auto = auto
+        self.target = target
+        self.dither = dither
+        self.dither_strength = dither_strength
+        self.fixed_gain = gain
+        # build LUT for gain/gamma per value: out = 255 * ((v*gain/255) ** (1/gamma))
+        self._gain = gain if gain is not None else 1.0
+        self._lut = self._make_lut()
+        self._last_gain = self._gain
+
+    def _make_lut(self) -> list[int]:
+        g = self._gain
+        exp = 1.0 / self.gamma
+        lut = []
+        for v in range(256):
+            x = min(1.0, (v * g) / 255.0)
+            y = 255.0 * (x ** exp) if x > 0 else 0.0
+            lut.append(max(0, min(255, int(round(y)))))
+        return lut
+
+    def _luma(self, raw: bytes) -> float:
+        # fast subsampled mean luma (every 4th pixel)
+        total = 0.0
+        n = 0
+        for i in range(0, len(raw), 12):
+            total += 0.299 * raw[i] + 0.587 * raw[i + 1] + 0.114 * raw[i + 2]
+            n += 1
+        return total / max(1, n)
+
+    def process(self, raw: bytes) -> bytes:
+        if self.auto and self.fixed_gain is None:
+            mean = self._luma(raw)
+            gain = self.target / max(mean, 6.0)
+            gain = max(0.7, min(6.0, gain))
+            self._last_gain = gain
+            if abs(gain - self._gain) > 0.05:
+                self._gain = gain
+                self._lut = self._make_lut()
+        lut = self._lut
+        L = self.levels
+        step = 255.0 / (L - 1)
+        levels = [max(0, min(255, int(round(i * step)))) for i in range(L)]
+        maxq = L - 1
+        out = bytearray(FRAME_BYTES)
+        mode = self.mode
+        do_dither = self.dither
+        strength = self.dither_strength
+        boff = BOFF
+        if mode == "color":
+            vals = [0, 0, 0]
+            for y in range(H):
+                by = boff[y & 3]
+                row = y * W * 3
+                for x in range(W):
+                    i = row + x * 3
+                    off = by[x & 3] * strength if do_dither else 0.0
+                    for c in range(3):
+                        v = lut[raw[i + c]]
+                        q = int(v / 255.0 * maxq + off + 0.5)
+                        if q < 0:
+                            q = 0
+                        elif q > maxq:
+                            q = maxq
+                        out[i + c] = levels[q]
+            return bytes(out)
+        if mode == "gameboy":
+            pal = GAMEBOY
+            plen = len(pal) - 1
+            for y in range(H):
+                by = boff[y & 3]
+                row = y * W * 3
+                for x in range(W):
+                    i = row + x * 3
+                    l = (0.299 * lut[raw[i]] + 0.587 * lut[raw[i + 1]] + 0.114 * lut[raw[i + 2]])
+                    off = by[x & 3] * strength if do_dither else 0.0
+                    q = int(l / 255.0 * plen + off + 0.5)
+                    if q < 0:
+                        q = 0
+                    elif q > plen:
+                        q = plen
+                    r, g, b = pal[q]
+                    out[i] = r
+                    out[i + 1] = g
+                    out[i + 2] = b
+            return bytes(out)
+        if mode in ("mono", "amber"):
+            pal = MONO_AMBER if mode == "amber" else MONO_GREEN
+            for y in range(H):
+                by = boff[y & 3]
+                row = y * W * 3
+                for x in range(W):
+                    i = row + x * 3
+                    l = (0.299 * lut[raw[i]] + 0.587 * lut[raw[i + 1]] + 0.114 * lut[raw[i + 2]])
+                    off = by[x & 3] * strength if do_dither else 0.0
+                    q = int(l / 255.0 + off + 0.5)
+                    q = 1 if q >= 1 else 0
+                    r, g, b = pal[q]
+                    out[i] = r
+                    out[i + 1] = g
+                    out[i + 2] = b
+            return bytes(out)
+        # gray (L levels)
+        for y in range(H):
+            by = boff[y & 3]
+            row = y * W * 3
+            for x in range(W):
+                i = row + x * 3
+                l = (0.299 * lut[raw[i]] + 0.587 * lut[raw[i + 1]] + 0.114 * lut[raw[i + 2]])
+                off = by[x & 3] * strength if do_dither else 0.0
+                q = int(l / 255.0 * maxq + off + 0.5)
+                if q < 0:
+                    q = 0
+                elif q > maxq:
+                    q = maxq
+                v = levels[q]
+                out[i] = v
+                out[i + 1] = v
+                out[i + 2] = v
+        return bytes(out)
+
+
+class Bridge:
+    def __init__(self, url: str = DEFAULT_BRIDGE):
+        self.url = url.rstrip("/")
+
+    def _post(self, path: str, payload: dict[str, Any], timeout: float = 20.0) -> dict[str, Any]:
+        req = urllib.request.Request(
+            self.url + path, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+
+    def push_frame(self, frame: bytes) -> tuple[float, dict[str, Any]]:
+        payload = {"data": base64.b64encode(frame).decode(), "source": "pixelcam", "png": True}
+        t0 = time.time()
+        res = self._post("/frame", payload)
+        return time.time() - t0, res
+
+    def set_brightness(self, value: int) -> dict[str, Any]:
+        return self._post("/brightness", {"value": int(value), "source": "pixelcam"})
+
+    def meta(self) -> dict[str, Any]:
+        req = urllib.request.Request(self.url + "/meta", method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return json.loads(resp.read().decode())
+
+
+def ffmpeg_cmd(device: str, once: bool) -> list[str]:
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "v4l2", "-video_size", "640x480", "-i", device,
+        "-vf", "scale=32:32:flags=area",
+        "-pix_fmt", "rgb24", "-f", "rawvideo",
+    ]
+    if once:
+        cmd += ["-frames:v", "1"]
+    cmd += ["-"]
+    return cmd
+
+
+def read_exact(stream, n: int) -> bytes | None:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return bytes(buf)
+
+
+def capture_once(device: str) -> bytes:
+    res = subprocess.run(ffmpeg_cmd(device, once=True), capture_output=True, timeout=15)
+    if res.returncode != 0 or len(res.stdout) < FRAME_BYTES:
+        err = res.stderr.decode(errors="replace")[-300:]
+        raise RuntimeError(f"ffmpeg capture failed (rc={res.returncode}): {err}")
+    return res.stdout[-FRAME_BYTES:]
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="pixelcam", description="Live 32x32 pixel-cam mirror to the iDotMatrix display")
+    p.add_argument("--once", action="store_true", help="capture a single frame and push it (snapshot)")
+    p.add_argument("--seconds", type=float, default=15.0, help="how long to stream (default 15; 0 = until Ctrl-C)")
+    p.add_argument("--frames", type=int, default=0, help="stop after N pushed frames (overrides --seconds)")
+    p.add_argument("--fps", type=float, default=0.0, help="max frames per second cap (0 = as fast as possible)")
+    p.add_argument("--mode", default="color", choices=["color", "gray", "gameboy", "mono", "amber"], help="palette mode (default color)")
+    p.add_argument("--levels", type=int, default=5, help="color/gray quantization levels (default 5; 5 = 125 colors, 4 = 64, 3 = 27)")
+    p.add_argument("--gamma", type=float, default=1.8, help="gamma >1 brightens the dark camera (default 1.8)")
+    p.add_argument("--no-auto", dest="auto", action="store_false", default=True, help="disable auto exposure gain")
+    p.add_argument("--target", type=float, default=60.0, help="auto exposure target mean luma (default 60)")
+    p.add_argument("--gain", type=float, default=None, help="fixed gain multiplier instead of auto exposure")
+    p.add_argument("--dither", dest="dither", action=argparse.BooleanOptionalAction, default=False, help="Bayer 4x4 ordered dithering (default off)")
+    p.add_argument("--dither-strength", type=float, default=0.6)
+    p.add_argument("--device", default=DEFAULT_DEVICE, help="V4L2 device (default /dev/video0)")
+    p.add_argument("--bridge-url", default=DEFAULT_BRIDGE)
+    p.add_argument("--brightness", type=int, default=None, help="optionally set display brightness before streaming")
+    p.add_argument("--preview-dir", default=DEFAULT_PREVIEW_DIR, help="where to save last.png / last_big.png previews")
+    p.add_argument("--no-push", action="store_true", help="do not push to the display (preview/test only)")
+    p.add_argument("--quiet", action="store_true")
+    args = p.parse_args(argv)
+
+    proc = Processor(mode=args.mode, levels=args.levels, gamma=args.gamma, auto=args.auto,
+                     target=args.target, dither=args.dither, dither_strength=args.dither_strength,
+                     gain=args.gain)
+    bridge = Bridge(args.bridge_url)
+    os.makedirs(args.preview_dir, exist_ok=True)
+    preview_path = os.path.join(args.preview_dir, "last.png")
+    preview_big = os.path.join(args.preview_dir, "last_big.png")
+
+    def save_preview(out_frame: bytes) -> None:
+        write_png(preview_path, W, H, out_frame)
+        write_png(preview_big, W * 8, H * 8, upscale_nearest(out_frame, 8))
+
+    def log(msg: str) -> None:
+        if not args.quiet:
+            print(msg, flush=True)
+
+    if args.brightness is not None and not args.no_push:
+        try:
+            bridge.set_brightness(args.brightness)
+            log(f"[pixelcam] brightness -> {args.brightness}")
+        except Exception as exc:
+            print(f"[pixelcam] brightness set failed: {exc}", file=sys.stderr)
+
+    # ---- single snapshot mode -------------------------------------------
+    if args.once:
+        try:
+            raw = capture_once(args.device)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        out = proc.process(raw)
+        save_preview(out)
+        push_dt = 0.0
+        if not args.no_push:
+            try:
+                push_dt, res = bridge.push_frame(out)
+                log(f"[pixelcam] snapshot pushed in {push_dt:.3f}s {res}")
+            except Exception as exc:
+                print(f"ERROR: push failed: {exc}", file=sys.stderr)
+                return 1
+        log(f"[pixelcam] preview saved: {preview_path} / {preview_big}")
+        return 0
+
+    # ---- streaming mode -------------------------------------------------
+    if not args.no_push and args.brightness is None:
+        pass
+    cmd = ffmpeg_cmd(args.device, once=False)
+    ff = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    stop = {"flag": False}
+
+    def _sig(*_a):
+        stop["flag"] = True
+
+    signal.signal(signal.SIGINT, _sig)
+    signal.signal(signal.SIGTERM, _sig)
+
+    t_start = time.time()
+    deadline = t_start + args.seconds if args.seconds and args.seconds > 0 else None
+    min_interval = 1.0 / args.fps if args.fps and args.fps > 0 else 0.0
+    pushed = 0
+    push_time_total = 0.0
+    last_push = 0.0
+    last_report = t_start
+    frames_read = 0
+    last_out = b"\x00" * FRAME_BYTES
+    try:
+        while not stop["flag"]:
+            now = time.time()
+            if deadline is not None and now >= deadline:
+                break
+            if args.frames and pushed >= args.frames:
+                break
+            raw = read_exact(ff.stdout, FRAME_BYTES)
+            if raw is None:
+                log("[pixelcam] camera stream ended")
+                break
+            frames_read += 1
+            # skip stale frames if the camera is faster than the display link: drain to latest
+            out = proc.process(raw)
+            last_out = out
+            if args.no_push:
+                pushed += 1
+                continue
+            if min_interval:
+                wait = min_interval - (time.time() - last_push)
+                if wait > 0:
+                    time.sleep(wait)
+                if deadline is not None and time.time() >= deadline:
+                    break
+            try:
+                dt, _res = bridge.push_frame(out)
+                push_time_total += dt
+                last_push = time.time()
+                pushed += 1
+            except Exception as exc:
+                log(f"[pixelcam] push failed: {exc}")
+                time.sleep(0.2)
+                continue
+            if not args.quiet and last_push - last_report >= 5.0:
+                elapsed = last_push - t_start
+                log(f"[pixelcam] {pushed} frames in {elapsed:.1f}s ({pushed / max(elapsed, 0.001):.1f} fps, gain {proc._last_gain:.1f})")
+                last_report = last_push
+    finally:
+        stop["flag"] = True
+        try:
+            ff.terminate()
+            ff.wait(timeout=2)
+        except Exception:
+            try:
+                ff.kill()
+            except Exception:
+                pass
+        save_preview(last_out)
+
+    elapsed = max(0.001, time.time() - t_start)
+    if pushed:
+        log(f"[pixelcam] done: {pushed} frames pushed in {elapsed:.1f}s "
+            f"({pushed / elapsed:.1f} fps avg; device ack {push_time_total / max(pushed, 1):.3f}s/frame)")
+    log(f"[pixelcam] preview: {preview_path} / {preview_big}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,14 @@
+[Unit]
+Description=Desk NOC dashboard for the pixel display
+After=pixelbridge.service
+Wants=pixelbridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/theeverjew/pixelnoc
+ExecStart=/home/theeverjew/pixelnoc/.venv/bin/pixelnoc serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

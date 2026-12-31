@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pixelpet"
+version = "0.1.0"
+description = "Ambient pixel pet for the iDotMatrix 32x32 LED display driven through pixelbridge"
+requires-python = ">=3.12"
+dependencies = [
+  "pillow>=10",
+  "starlette",
+  "uvicorn",
+]
+
+[project.scripts]
+pixelpet = "pixelpet.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pixelpet*"]

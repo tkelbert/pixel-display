@@ -1,0 +1,14 @@
+[Unit]
+Description=Pixel Pet (Mochi) - ambient cat for the pixel display
+After=pixelbridge.service
+Wants=pixelbridge.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/theeverjew/pixelpet
+ExecStart=/home/theeverjew/pixelpet/.venv/bin/pixelpet serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
