@@ -29,7 +29,7 @@ CONTROL_PORT = int(os.environ.get("PIXELPET_PORT", "8791"))
 
 IDLE_SLEEP_SECONDS = float(os.environ.get("PIXELPET_IDLE_SLEEP", "900"))
 EXTERNAL_HOLD_SECONDS = float(os.environ.get("PIXELPET_EXTERNAL_HOLD", "45"))
-NOC_HOLD_SECONDS = float(os.environ.get("PIXELPET_NOC_HOLD", "25"))
+NOC_HOLD_SECONDS = float(os.environ.get("PIXELPET_NOC_HOLD", "90"))
 TICK_SECONDS = 1.0
 
 XP_THRESHOLDS = [0, 25, 70, 140, 250, 420, 650, 1000, 1500, 2200]
@@ -120,7 +120,7 @@ class Activity:
         gpu = self._gpu_util()
         self.last_gpu = gpu
         if cpu_busy > 0.55 or gpu >= 15:
-            self.busy_until = now + 3.0
+            self.busy_until = now + 15.0
         mouse = self._mouse_pos()
         if mouse is not None and mouse != self.last_mouse:
             self.last_mouse = mouse
@@ -209,10 +209,10 @@ class Pet:
         ev = self.state.get("event")
         if isinstance(ev, dict) and ev.get("until", 0) > now and ev.get("name") in sprites.STATE_FRAMES:
             return str(ev["name"])
-        if busy:
-            return "work"
         if self.state["sleeping"]:
             return "sleep"
+        if busy:
+            return "work"
         if self.state["energy"] <= 15:
             self.state["sleeping"] = True
             self._dirty = True

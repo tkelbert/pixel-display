@@ -7,9 +7,9 @@ and the laptop-side pixel art generator.
 ```
 pixelbridge/   daemon + CLI + MCP server for the display (HTTP on 127.0.0.1:8787)
                also: notification hub, phone remote UI (/remote), native alarm/eco/music-sync/graffiti,
-               slot management, Snake game
+               slot management, Snake game, generative screensaver/art modes
 pixelpet/      Mochi — ambient pixel cat that lives on the display (HTTP 8791)
-pixelnoc/      Desk NOC — clock, system, weather, host, local LLM, mail, calendar and room pages (HTTP 8792)
+pixelnoc/      Desk NOC — clock, system, weather, host, local LLM, mail, calendar, room and AI usage pages (HTTP 8792)
 pixelcam/      live 32×32 mirror from the desktop's ESP32-S3 UVC camera, optional --face framing
 pixelart/      laptop-side CLI: qwen-image → 32×32 pixel art → push over pp-cli
 examples/      sample generated art (orange cat astronaut)
@@ -28,9 +28,17 @@ examples/      sample generated art (orange cat astronaut)
 - **Desk NOC pages** — clock, system, weather, host, local LLM status (via the laptop
   llama-swap tunnel on `:8096`), Gmail unread (important / recent by default), next calendar
   event (ICS/Evolution/Thunderbird calendars) with priority-9 meeting alerts 10 min before,
-  and room light/motion from the UVC camera.
+  room light/motion from the UVC camera, and AI plan usage (Claude Code, Antigravity,
+  OpenAI Codex, DeepSeek) with visual usage bars.
+- **AI usage tracker** — the remote UI shows 5-hour/7-day token usage, estimated value,
+  DeepSeek balance, OpenAI official plan limits, daily bars and usage meters from
+  `~/api_analyzer/ai-usage`.
 - **Snake** — 16×16 grid in 2×2 blocks, playable from the remote UI, CLI (`pixelbridge snake`)
   or MCP tools (`snake_new`, `snake_step`, `snake_state`, `snake_stop`).
+- **Generative screensavers** — eight animated 32×32 art modes (`starfield`, `matrix`,
+  `fire`, `plasma`, `aurora`, `dvd`, `fireworks`, `ripples`) plus random/cycle playlists;
+  start from the remote UI, CLI (`pixelbridge screensaver aurora`) or MCP tools. They hold
+  the display while running and automatically yield to manual commands and notifications.
 - **Face-centred pixel cam** — `pixelcam --face` crops around the largest detected face.
 - **Automations** — meeting alerts, GitHub notification poll, systemd failure hooks, music
   detection → native mic sync scene, camera-driven auto-dim/wake, animated weather page.
@@ -54,7 +62,7 @@ with `--hold N` so the pet/NOC stay out of the way for a while. Priority rules:
 
 - Manual `pixelbridge` commands and `pixelart --hold` win; NOC yields ~15 s and the pet ~45 s
   (or for the hold duration).
-- Active NOC keeps the pet away; `pixelnoc pause` brings the pet back in ~25 s.
+- Active NOC keeps the pet away; `pixelnoc pause` brings the pet back in ~90 s.
 - `pixelcam` counts as an external display user while streaming.
 
 ## Setup on the desktop
